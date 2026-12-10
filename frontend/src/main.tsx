@@ -6,7 +6,7 @@ import {
   createBrowserRouter, Navigate, NavLink, Link, Outlet, RouterProvider, ScrollRestoration,
   useLocation, useOutletContext,
 } from 'react-router-dom';
-import { AcceptInvite, Login } from './auth';
+import { Login, Registration } from './auth';
 import type { Me } from './api';
 import { Brand, Failure, Heading, Pending } from './components';
 import { coupleQuery, meQuery } from './data';
@@ -64,7 +64,12 @@ function InviteRoute() {
   return me ?
     <><Heading title="Приглашение">Чтобы принять приглашение, выйдите из текущего аккаунта.</Heading>
       <Link className="tiny" to="/profile">Открыть профиль</Link></> :
-    <AcceptInvite />;
+    <Registration kind="partner" />;
+}
+
+function RegisterRoute() {
+  const me = useOutletContext<Me | null>();
+  return me ? <Navigate to="/" replace /> : <Registration kind="first" />;
 }
 
 function Private() {
@@ -143,6 +148,7 @@ const router = createBrowserRouter([{
   element: <Root />,
   children: [
     { path: '/login', element: <LoginRoute /> },
+    { path: '/register', element: <RegisterRoute /> },
     { path: '/invite', element: <InviteRoute /> },
     {
       element: <Private />,

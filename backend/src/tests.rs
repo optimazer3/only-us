@@ -20,6 +20,10 @@ async fn setup(db: &PgPool) -> Router {
     account::bootstrap(db, "first", "Первый", TEST_PASSWORD.into())
         .await
         .unwrap();
+    test_router(db)
+}
+
+fn test_router(db: &PgPool) -> Router {
     router(
         AppState::new(
             db.clone(),
@@ -118,6 +122,70 @@ async fn invite(app: &Router, session: &TestSession) -> String {
 
 fn join_body(token: &str, login: &str) -> Value {
     json!({"token":token, "login":login, "display_name":"Второй", "password":TEST_PASSWORD, "consent":true})
+}
+
+#[sqlx::test]
+async fn first_registration_consumes_only_the_current_token(db: PgPool) {
+    let app = test_router(&db);
+    let expired = account::issue_setup_token(&db).await.unwrap();
+    sqlx::query("UPDATE first_registration SET expires_at = now()")
+        .execute(&db)
+        .await
+        .unwrap();
+    let register = |token, login| {
+        send(
+            &app,
+            "POST",
+            "/auth/register",
+            Some(join_body(token, login)),
+            None,
+        )
+    };
+    assert_eq!(
+        register(&expired, "first").await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let replaced = account::issue_setup_token(&db).await.unwrap();
+    let current = account::issue_setup_token(&db).await.unwrap();
+    assert_eq!(
+        register(&replaced, "first").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let foreign_origin = Request::post("/api/v1/auth/register")
+        .header("origin", "https://other.test")
+        .header("content-type", "application/json")
+        .body(Body::from(join_body(&current, "first").to_string()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(foreign_origin).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let (a, b) = tokio::join!(register(&current, "first"), register(&current, "other"));
+    let (created, rejected) = if a.status() == StatusCode::CREATED {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert!(matches!(
+        rejected.status(),
+        StatusCode::CONFLICT | StatusCode::NOT_FOUND
+    ));
+    let session = session_from(&app, created).await;
+    let me = json_body(send(&app, "GET", "/me", None, Some(&session)).await).await;
+    assert_eq!(me["slot"], 1);
+    assert_eq!(
+        register(&current, "third").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(account::issue_setup_token(&db).await.is_err());
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM couple_members")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(members, 1);
 }
 
 #[sqlx::test]

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from './api';
 import { Consent, Failure, Heading, field, submitForm } from './components';
 import { meQuery } from './data';
@@ -30,22 +30,32 @@ export function Login({ target }: { target: string }) {
         {signIn.error && <Failure error={signIn.error} />}
         <button className="primary" disabled={signIn.isPending}>Войти</button>
       </form>
+      <Link className="tiny" to="/register">Создать аккаунт</Link>
     </section>
   );
 }
 
-export function AcceptInvite() {
-  const hash = new URLSearchParams(location.hash.slice(1));
+export function Registration({ kind }: { kind: 'first' | 'partner' }) {
+  const { hash: fragment } = useLocation();
+  const hash = new URLSearchParams(fragment.slice(1));
   const token = hash.get('token') ?? '';
-  const accept = useSignIn('/invites/accept');
+  const first = kind === 'first';
+  const accept = useSignIn(first ? '/auth/register' : '/invites/accept');
   return (
     <section>
-      <Heading title="Присоединиться">Создайте свой аккаунт в общем пространстве.</Heading>
-      {token ? (
+      <Heading title={first ? 'Регистрация' : 'Присоединиться'}>
+        {first ? 'Создайте первый аккаунт в Only Us.' : 'Создайте свой аккаунт в общем пространстве.'}
+      </Heading>
+      {first || token ? (
         <form className="card form" onSubmit={submitForm(data => accept.mutate({
-          token, login: field(data, 'login'), display_name: field(data, 'name'),
+          token: token || field(data, 'token').trim(), login: field(data, 'login'), display_name: field(data, 'name'),
           password: field(data, 'password'), consent: data.has('consent'),
         }))}>
+          {!token && <label>
+            Код настройки
+            <input name="token" type="password" autoComplete="off" required maxLength={43} />
+            <span className="sub">Получите одноразовую ссылку настройки у владельца Only Us.</span>
+          </label>}
           <label>Имя<input name="name" autoComplete="nickname" required maxLength={60} /></label>
           <label>
             Логин
@@ -58,7 +68,7 @@ export function AcceptInvite() {
           </label>
           <Consent />
           {accept.error && <Failure error={accept.error} />}
-          <button className="primary" disabled={accept.isPending}>Присоединиться</button>
+          <button className="primary" disabled={accept.isPending}>{first ? 'Создать аккаунт' : 'Присоединиться'}</button>
         </form>
       ) : <p className="sub">Откройте ссылку-приглашение, чтобы подключиться к паре.</p>}
       <Link className="tiny" to="/login">Войти в свой аккаунт</Link>

@@ -119,6 +119,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/auth/login", post(account::login))
+        .route("/auth/register", post(account::register_first))
         .route("/auth/logout", post(account::logout))
         .route("/me", get(account::me).patch(account::patch_me))
         .route("/couple", get(account::couple).patch(account::patch_couple))
@@ -346,6 +347,14 @@ impl ApiError {
 
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Запись не найдена")
+    }
+
+    pub fn invalid_setup() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "INVALID_SETUP",
+            "Ссылка настройки недействительна или истекла",
+        )
     }
 
     pub fn invalid_invite() -> Self {

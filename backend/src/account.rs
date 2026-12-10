@@ -128,25 +128,108 @@ pub async fn bootstrap(db: &PgPool, login: &str, name: &str, password: String) -
     let name = display_name(name)?;
     let hash = new_password(password, None).await?;
     let mut tx = db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(7384519261)")
+    lock_first_account(&mut tx).await?;
+    insert_first_account(&mut tx, &login, &name, &hash).await?;
+    sqlx::query("DELETE FROM first_registration")
         .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn lock_first_account(db: &mut PgConnection) -> ApiResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(7384519261)")
+        .execute(&mut *db)
+        .await?;
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM users)")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *db)
         .await?
     {
         return Err(ApiError::conflict("Первый аккаунт уже создан"));
     }
+    Ok(())
+}
+
+async fn insert_first_account(
+    db: &mut PgConnection,
+    login: &str,
+    name: &str,
+    hash: &str,
+) -> ApiResult<Uuid> {
     let user_id = Uuid::new_v4();
     let couple_id = Uuid::new_v4();
-    insert_user(&mut tx, user_id, &login, &name, &hash).await?;
+    insert_user(db, user_id, login, name, hash).await?;
     sqlx::query("INSERT INTO couples (id) VALUES ($1)")
         .bind(couple_id)
+        .execute(&mut *db)
+        .await?;
+    insert_member(db, couple_id, user_id, 1).await?;
+    Ok(user_id)
+}
+
+pub async fn issue_setup_token(db: &PgPool) -> ApiResult<String> {
+    let mut tx = db.begin().await?;
+    lock_first_account(&mut tx).await?;
+    let token = security::token().map_err(|_| ApiError::internal())?;
+    sqlx::query(
+        "INSERT INTO first_registration (token_hash, expires_at) VALUES ($1, now() + interval '30 minutes')
+         ON CONFLICT (singleton) DO UPDATE SET token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(security::digest(b"only-us-setup", &token))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+pub async fn register_first(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<Registration>,
+) -> ApiResult<(StatusCode, HeaderMap)> {
+    state.check_origin(&headers)?;
+    if !state.invite_rate.allow() {
+        return Err(ApiError::rate_limited());
+    }
+    if !security::valid_token(&input.token) {
+        return Err(ApiError::invalid_setup());
+    }
+    let token_hash = security::digest(b"only-us-setup", &input.token);
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM first_registration WHERE token_hash = $1 AND expires_at > now())",
+    )
+    .bind(&token_hash)
+    .fetch_one(&state.db)
+    .await?
+    {
+        return Err(ApiError::invalid_setup());
+    }
+    if !input.consent {
+        return Err(ApiError::invalid("Подтвердите согласие на подключение"));
+    }
+    let login = normalize_login(&input.login)?;
+    let name = display_name(&input.display_name)?;
+    let hash = new_password(input.password, Some(state.password_permit()?)).await?;
+
+    let mut tx = state.db.begin().await?;
+    lock_first_account(&mut tx).await?;
+    let consumed = sqlx::query(
+        "DELETE FROM first_registration WHERE token_hash = $1 AND expires_at > clock_timestamp()",
+    )
+    .bind(token_hash)
+    .execute(&mut *tx)
+    .await?;
+    if consumed.rows_affected() != 1 {
+        return Err(ApiError::invalid_setup());
+    }
+    let user_id = insert_first_account(&mut tx, &login, &name, &hash).await?;
+    sqlx::query("UPDATE users SET presence_consent_at = now() WHERE id = $1")
+        .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    insert_member(&mut tx, couple_id, user_id, 1).await?;
+    let cookie = new_session(&mut tx, &state, user_id).await?;
     tx.commit().await?;
-    Ok(())
+    Ok((StatusCode::CREATED, cookie))
 }
 
 pub async fn reset_password(db: &PgPool, login: &str, password: String) -> ApiResult<()> {

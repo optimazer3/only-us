@@ -20,6 +20,7 @@ struct Cli {
 enum Command {
     Serve,
     Migrate,
+    SetupLink,
     Bootstrap {
         #[arg(long)]
         login: String,
@@ -68,6 +69,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
 
     match cli.command.unwrap_or(Command::Serve) {
         Command::Migrate => println!("Миграции применены."),
+        Command::SetupLink => {
+            let origin = std::env::var("APP_ORIGIN").map_err(|_| "Укажите APP_ORIGIN в .env")?;
+            let url = url::Url::parse(&origin)?;
+            if !matches!(url.scheme(), "http" | "https")
+                || origin != url.origin().ascii_serialization()
+            {
+                return Err("Укажите точный адрес приложения в APP_ORIGIN".into());
+            }
+            let mut link = url.join("/register")?;
+            let token = account::issue_setup_token(&db).await?;
+            link.set_fragment(Some(&format!("token={token}")));
+            println!("{link}");
+        }
         Command::Bootstrap {
             login,
             name,
