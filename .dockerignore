@@ -1,0 +1,12 @@
+**
+!backend/Cargo.lock
+!backend/Cargo.toml
+!backend/rust-toolchain.toml
+!backend/migrations/**
+!backend/src/**
+!frontend/index.html
+!frontend/package*.json
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/**
+**/.env*

@@ -1,4 +1,4 @@
-use std::{fmt, net::SocketAddr, sync::Arc};
+use std::{fmt, net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -11,6 +11,7 @@ use axum::{
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::PgPool;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower_http::services::{ServeDir, ServeFile};
 use url::Url;
 use uuid::Uuid;
 
@@ -135,10 +136,28 @@ pub fn router(state: AppState) -> Router {
         .fallback(|| async { ApiError::not_found() });
     Router::new()
         .route("/healthz", get(health))
-        .nest("/api/v1", api)
+        .nest(
+            "/api",
+            Router::new()
+                .nest("/v1", api)
+                .fallback(|| async { ApiError::not_found() }),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(response_headers))
         .with_state(state)
+}
+
+pub fn serve_frontend(router: Router, directory: &Path) -> std::io::Result<Router> {
+    let index = directory.join("index.html");
+    if !index.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "В STATIC_DIR отсутствует index.html",
+        ));
+    }
+    Ok(router
+        .nest_service("/assets", ServeDir::new(directory.join("assets")))
+        .fallback_service(ServeFile::new(index)))
 }
 
 async fn health(axum::extract::State(state): axum::extract::State<AppState>) -> StatusCode {

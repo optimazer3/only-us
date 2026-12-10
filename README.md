@@ -2,7 +2,7 @@
 
 Закрытое пространство для двоих. В текущем этапе Foundation доступны вход, подключение по одноразовому приглашению, профиль и настройки пары, счётчик дней и выбор темы.
 
-[Техническое задание](ONLY_US_SPEC.md) · [Интерактивный референс](reference/prototype.html) · [План разработки](docs/plan.md) · [Отчёт Foundation](docs/foundation-report.md)
+[Техническое задание](ONLY_US_SPEC.md) · [Интерактивный референс](reference/prototype.html) · [План разработки](docs/plan.md) · [Отчёт Foundation](docs/foundation-report.md) · [Контейнер и перенос на VPS](docs/container.md)
 
 ## Локальный запуск
 

@@ -4,7 +4,7 @@ mod security;
 #[cfg(test)]
 mod tests;
 
-use std::{error::Error, io::IsTerminal, net::SocketAddr};
+use std::{error::Error, io::IsTerminal, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -96,9 +96,13 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|_| "127.0.0.1:3000".into())
                 .parse()?;
             let state = api::AppState::from_env(db, addr)?;
+            let mut router = api::router(state);
+            if let Some(directory) = std::env::var_os("STATIC_DIR") {
+                router = api::serve_frontend(router, &PathBuf::from(directory))?;
+            }
             let listener = tokio::net::TcpListener::bind(addr).await?;
             tracing::info!(%addr, "Only Us");
-            axum::serve(listener, api::router(state))
+            axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown())
                 .await?;
         }
