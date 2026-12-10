@@ -1,0 +1,27 @@
+import type { ReactNode } from 'react';
+
+const paths = {
+  home: <path d="M3.5 10.1 10.1 4.5a3 3 0 0 1 3.8 0l6.6 5.6v8.4a2 2 0 0 1-2 2H15v-5a3 3 0 0 0-6 0v5H5.5a2 2 0 0 1-2-2z" />,
+  photo: <>
+    <rect x="5.5" y="3.5" width="15" height="16" rx="3" transform="rotate(8 13 12)" />
+    <rect x="3" y="5" width="15.5" height="16" rx="3" fill="var(--nav)" />
+    <circle cx="7.8" cy="9.8" r="1.5" />
+    <path d="m3.3 17 4.4-3.6 3.2 2.8 3.5-4 4.1 4.4" />
+  </>,
+  heart: <path d="M12 20.5C9.2 18.5 3 14.3 3 8.8A5 5 0 0 1 12 5.9a5 5 0 0 1 9 2.9c0 5.5-6.2 9.7-9 11.7Z" />,
+  calendar: <>
+    <rect x="3.5" y="5.5" width="17" height="15" rx="3.5" />
+    <path d="M8 3.5v4m8-4v4M3.5 10.5h17M8 15h.01M12 15h.01M16 15h.01" strokeWidth="2" />
+  </>,
+  user: <>
+    <circle cx="12" cy="8" r="3.8" />
+    <path d="M4.6 20v-1.6a5.8 5.8 0 0 1 5.8-5.8h3.2a5.8 5.8 0 0 1 5.8 5.8V20" />
+  </>,
+  chevron: <path d="m9 6 6 6-6 6" />,
+} satisfies Record<string, ReactNode>;
+
+export type IconName = keyof typeof paths;
+
+export function Icon({ name }: { name: IconName }) {
+  return <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
+}

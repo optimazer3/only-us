@@ -1,0 +1,4 @@
+\getenv app_password ONLY_US_DB_PASSWORD
+CREATE ROLE only_us LOGIN PASSWORD :'app_password';
+CREATE DATABASE only_us OWNER only_us;
+REVOKE CONNECT ON DATABASE only_us FROM PUBLIC;

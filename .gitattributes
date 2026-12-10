@@ -1,0 +1,2 @@
+# SQLx checks migration bytes against the checksum stored in PostgreSQL.
+backend/migrations/*.sql text eol=lf

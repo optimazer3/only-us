@@ -1,0 +1,19 @@
+name: only-us
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      ONLY_US_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/10-only-us.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "only_us", "-d", "only_us"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+volumes:
+  database:
