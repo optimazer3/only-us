@@ -1,0 +1,4 @@
+<svg class="brandmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <ellipse cx="12" cy="16" rx="8" ry="10" transform="rotate(-35 12 16)" stroke="#788f5f" stroke-width="2.3" />
+          <ellipse cx="20" cy="16" rx="8" ry="10" transform="rotate(35 20 16)" stroke="#788f5f" stroke-width="2.3" />
+        </svg>

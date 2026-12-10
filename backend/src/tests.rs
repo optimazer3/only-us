@@ -45,6 +45,7 @@ async fn send(
     let mut request = Request::builder()
         .method(method)
         .uri(format!("/api/v1{path}"))
+        .header("idempotency-key", uuid::Uuid::new_v4().to_string())
         .header("origin", ORIGIN);
     if let Some(session) = session {
         request = request
@@ -69,7 +70,7 @@ async fn json_body(response: Response) -> Value {
 }
 
 #[derive(Clone)]
-struct TestSession {
+pub(super) struct TestSession {
     cookie: String,
     csrf: String,
 }
@@ -379,4 +380,259 @@ async fn serializes_invites_and_rejects_revoked_or_expired_links(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(members, 2);
+}
+
+pub(super) async fn pair_fixture(db: &PgPool) -> (Router, TestSession, TestSession) {
+    let app = setup(db).await;
+    let first = sign_in(&app).await;
+    let token = invite(&app, &first).await;
+    let accepted = send(
+        &app,
+        "POST",
+        "/invites/accept",
+        Some(join_body(&token, "second")),
+        None,
+    )
+    .await;
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+    let second = session_from(&app, accepted).await;
+    (app, first, second)
+}
+
+pub(super) async fn checked(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    session: &TestSession,
+) -> Value {
+    let response = send(app, method, path, body, Some(session)).await;
+    let status = response.status();
+    if status == StatusCode::NO_CONTENT {
+        return Value::Null;
+    }
+    let body = json_body(response).await;
+    assert!(status.is_success(), "{method} {path}: {status} {body}");
+    body
+}
+
+#[sqlx::test]
+async fn pair_content_persists_and_media_is_private(db: PgPool) {
+    let (app, first, second) = pair_fixture(&db).await;
+    let event = json!({"title":"Встреча", "kind":"meeting", "starts_at":"2090-10-10T18:00:00Z", "timezone":"UTC"});
+    let item = checked(&app, "POST", "/events", Some(event.clone()), &first).await;
+    let next = checked(&app, "GET", "/home", None, &second).await;
+    assert_eq!(next["meeting"]["meeting"]["id"], item["id"]);
+    let path = format!("/events/{}", item["id"].as_str().unwrap());
+    let mut edit = event.clone();
+    edit["version"] = json!(1);
+    edit["title"] = json!("Вечерняя встреча");
+    checked(&app, "PATCH", &path, Some(edit.clone()), &second).await;
+    assert_eq!(
+        send(&app, "PATCH", &path, Some(edit), Some(&first))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let wish = checked(
+        &app,
+        "POST",
+        "/wishes",
+        Some(json!({"title":"Прогулка","category":"Планы"})),
+        &first,
+    )
+    .await;
+    let path = format!("/wishes/{}", wish["id"].as_str().unwrap());
+    let checked_wish = checked(
+        &app,
+        "PATCH",
+        &path,
+        Some(json!({"done":true,"version":1})),
+        &second,
+    )
+    .await;
+    assert!(checked_wish["done_at"].is_string());
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(16, 16)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut multipart = b"--example\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
+    multipart.extend(png.into_inner());
+    multipart.extend(b"\r\n--example--\r\n");
+    let upload = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/media")
+                .header("origin", ORIGIN)
+                .header("cookie", &first.cookie)
+                .header("x-csrf-token", &first.csrf)
+                .header("content-type", "multipart/form-data; boundary=example")
+                .body(Body::from(multipart))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = upload.status();
+    let uploaded = json_body(upload).await;
+    assert!(status.is_success(), "{status} {uploaded}");
+    let id = uploaded["id"].as_str().unwrap();
+    let media = format!("/media/{id}/thumb");
+    assert_eq!(
+        send(&app, "GET", &media, None, Some(&second))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, "GET", &media, None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let input = json!({"title":"Фото","body":"Наша история","event_date":"2025-11-01","photos":[id],"version":1});
+    let memory = checked(&app, "POST", "/memories", Some(input.clone()), &first).await;
+    let photo = send(&app, "GET", &media, None, Some(&second)).await;
+    assert_eq!(photo.status(), StatusCode::OK);
+    assert_eq!(photo.headers()["content-type"], "image/jpeg");
+    assert_eq!(photo.headers()["cache-control"], "private, no-store");
+    let path = format!("/memories/{}", memory["id"].as_str().unwrap());
+    assert_eq!(
+        send(&app, "PATCH", &path, Some(input), Some(&second))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    checked(&app, "DELETE", &format!("{path}?version=1"), None, &first).await;
+    assert_eq!(
+        send(&app, "GET", &media, None, Some(&second))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn touch_expires_and_private_answers_stay_sealed(db: PgPool) {
+    let (app, first, second) = pair_fixture(&db).await;
+    let (a, b) = tokio::join!(
+        checked(&app, "POST", "/touch/tap", None, &first),
+        checked(&app, "POST", "/touch/tap", None, &second)
+    );
+    assert_eq!(a["round_id"], b["round_id"]);
+    let connected = checked(&app, "GET", "/touch", None, &first).await;
+    assert_eq!(connected["state"], "connected");
+    let stamps: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT matched_at, expires_at FROM touch_rounds")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(stamps.1 - stamps.0, chrono::Duration::hours(6));
+    sqlx::query("UPDATE touch_rounds SET initiated_at=now()-interval '7 hours',matched_at=now()-interval '7 hours',expires_at=now()-interval '1 hour'")
+        .execute(&db).await.unwrap();
+    assert_eq!(
+        checked(&app, "GET", "/touch", None, &second).await["state"],
+        "idle"
+    );
+    let waiting = checked(&app, "POST", "/touch/tap", None, &second).await;
+    assert_eq!(waiting["initiator_slot"], 2);
+    assert_ne!(waiting["round_id"], connected["round_id"]);
+
+    let question = checked(&app, "GET", "/questions/today", None, &first).await;
+    let date = question["local_date"].clone();
+    checked(
+        &app,
+        "PUT",
+        "/questions/today/answer",
+        Some(json!({"local_date":date,"body":"Закрытый ответ"})),
+        &first,
+    )
+    .await;
+    let other = checked(&app, "GET", "/questions/today", None, &second).await;
+    assert!(other["mine"].is_null() && other["other"].is_null());
+    let letter = checked(
+        &app,
+        "POST",
+        "/letters",
+        Some(json!({"body":"Закрытое письмо"})),
+        &first,
+    )
+    .await;
+    let path = format!("/letters/{}", letter["id"].as_str().unwrap());
+    assert!(checked(&app, "GET", &path, None, &second).await["body"].is_null());
+    let export = checked(&app, "GET", "/me/export", None, &second).await;
+    assert_eq!(export["answers"], json!([]));
+    assert!(export["letters"][0]["body"].is_null());
+    assert!(!export.to_string().contains("password_hash"));
+    checked(
+        &app,
+        "PUT",
+        "/questions/today/answer",
+        Some(json!({"local_date":date,"body":"Второй ответ"})),
+        &second,
+    )
+    .await;
+    assert_eq!(
+        checked(&app, "GET", "/questions/today", None, &second).await["other"],
+        "Закрытый ответ"
+    );
+    assert_eq!(
+        checked(&app, "POST", &format!("{path}/open"), None, &second).await["body"],
+        "Закрытое письмо"
+    );
+
+    checked(
+        &app,
+        "PUT",
+        "/rituals/today/choice",
+        Some(json!({"local_date":date,"choice":"film"})),
+        &first,
+    )
+    .await;
+    let ritual = checked(&app, "GET", "/rituals/today", None, &second).await;
+    assert!(ritual["mine"].is_null() && ritual["result"].is_null());
+    checked(
+        &app,
+        "PUT",
+        "/rituals/today/choice",
+        Some(json!({"local_date":date,"choice":"film"})),
+        &second,
+    )
+    .await;
+    assert_eq!(
+        checked(&app, "GET", "/rituals/today", None, &first).await["result"],
+        "match"
+    );
+    let inbox = checked(&app, "GET", "/notifications?filter=incoming", None, &second).await;
+    assert!(
+        inbox["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["incoming"] == true)
+    );
+
+    let ack = checked(
+        &app,
+        "POST",
+        "/couple/deletion",
+        Some(json!({"password":TEST_PASSWORD})),
+        &first,
+    )
+    .await;
+    assert_eq!(ack["deleted"], false);
+    let ack = checked(
+        &app,
+        "POST",
+        "/couple/deletion",
+        Some(json!({"password":TEST_PASSWORD})),
+        &second,
+    )
+    .await;
+    assert_eq!(ack["deleted"], true);
+    assert_eq!(
+        send(&app, "GET", "/me", None, Some(&first)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 }

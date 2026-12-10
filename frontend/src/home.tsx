@@ -1,10 +1,17 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import type { Couple, Me } from './api';
+import { api, type Couple, type Me } from './api';
 import { Avatar, Failure, Pending } from './components';
 import { coupleQuery } from './data';
 import { Icon } from './icons';
+import { MeetingBanner } from './plans';
+import { LatestNotice } from './inbox';
+import { QuestionCard, SignalActions } from './together';
+import { TouchCard } from './touch';
+import { LatestMemory } from './history';
+
+const seenFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 
 const pluralRules = new Intl.PluralRules('ru');
 const heartShape = 'M20.8 9.1c0 4.3-5.3 7.7-8.8 10.3C8.5 16.8 3.2 13.4 3.2 9.1A4.6 4.6 0 0 1 12 7.2a4.6 4.6 0 0 1 8.8 1.9Z';
@@ -23,6 +30,17 @@ const specks = [
 
 export function Home({ me }: { me: Me }) {
   const couple = useQuery(coupleQuery);
+  const presence = useQuery({
+    queryKey: ['presence'],
+    queryFn: ({ signal }) => api<{ online: boolean; last_seen_at: string | null } | null>('/presence', { signal }),
+    enabled: Boolean(couple.data?.partner_name),
+    refetchInterval: 30_000,
+  });
+  let status = 'Статус недоступен';
+  if (!presence.error && navigator.onLine && presence.data) {
+    status = presence.data.online ? 'В сети сейчас'
+      : presence.data.last_seen_at ? `Последняя активность · ${seenFormat.format(new Date(presence.data.last_seen_at))}` : 'Пока без активности';
+  }
   const date = couple.data ? new Date(couple.data.server_now) : new Date();
   const formattedDate = new Intl.DateTimeFormat('ru', {
     weekday: 'long', month: 'long', day: 'numeric', timeZone: couple.data?.timezone,
@@ -37,11 +55,12 @@ export function Home({ me }: { me: Me }) {
         {couple.data && (
           couple.data.partner_name ?
             <div className="presence-strip row">
-              <Avatar name={couple.data.partner_name} partner />
+              <Avatar name={couple.data.partner_name} media={couple.data.partner_avatar} partner />
               <div className="grow">
                 <strong>{couple.data.partner_name}</strong>
-                <span className="sub block">Статус недоступен</span>
+                <span className="sub block">{status}</span>
               </div>
+              {presence.data?.online && !presence.error && navigator.onLine && <span className="online-dot" aria-hidden="true" />}
             </div> :
             <Link className="presence-strip row text-link" to="/setup">
               <Icon name="user" />
@@ -51,6 +70,16 @@ export function Home({ me }: { me: Me }) {
         )}
       </header>
       {couple.data && <Story me={me} couple={couple.data} />}
+      <MeetingBanner />
+      {couple.data?.partner_name && <>
+        <h2 className="section-title">Быстрые действия</h2>
+        <SignalActions me={me} quick />
+        <h2 className="section-title">Чувствовать друг друга</h2>
+        <TouchCard me={me} />
+        <LatestNotice me={me} />
+        <QuestionCard me={me} />
+      </>}
+      <LatestMemory />
     </>
   );
 }
@@ -93,9 +122,10 @@ function Story({ me, couple }: { me: Me; couple: Couple }) {
       <div className="hero-foot">
         {days !== null && <span className="sub grow">И это только начало.</span>}
         <div className="avatars">
-          <Avatar name={me.display_name} />
-          {couple.partner_name && <Avatar name={couple.partner_name} partner />}
+          <Avatar name={me.display_name} media={me.avatar_media_id} />
+          {couple.partner_name && <Avatar name={couple.partner_name} media={couple.partner_avatar} partner />}
         </div>
+        {couple.partner_name && <SignalActions me={me} compact />}
       </div>
     </section>
   );

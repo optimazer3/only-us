@@ -1,8 +1,16 @@
 mod account;
 mod api;
+mod common;
+mod media;
+mod notifications;
+mod plans;
+mod privacy;
+mod push;
+mod realtime;
 mod security;
 #[cfg(test)]
 mod tests;
+mod together;
 
 use std::{error::Error, io::IsTerminal, net::SocketAddr, path::PathBuf};
 
@@ -21,6 +29,7 @@ enum Command {
     Serve,
     Migrate,
     SetupLink,
+    GenerateVapid,
     Bootstrap {
         #[arg(long)]
         login: String,
@@ -64,10 +73,15 @@ async fn connect() -> Result<PgPool, Box<dyn Error>> {
 }
 
 async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    if matches!(cli.command, Some(Command::GenerateVapid)) {
+        push::generate_keys();
+        return Ok(());
+    }
     dotenvy::dotenv().ok();
     let db = connect().await?;
 
     match cli.command.unwrap_or(Command::Serve) {
+        Command::GenerateVapid => unreachable!(),
         Command::Migrate => println!("Миграции применены."),
         Command::SetupLink => {
             let origin = std::env::var("APP_ORIGIN").map_err(|_| "Укажите APP_ORIGIN в .env")?;
@@ -110,6 +124,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 .unwrap_or_else(|_| "127.0.0.1:3000".into())
                 .parse()?;
             let state = api::AppState::from_env(db, addr)?;
+            tokio::spawn(media::cleanup_loop(state.db.clone(), state.media.clone()));
+            tokio::spawn(push::run(state.clone()));
             let mut router = api::router(state);
             if let Some(directory) = std::env::var_os("STATIC_DIR") {
                 router = api::serve_frontend(router, &PathBuf::from(directory))?;

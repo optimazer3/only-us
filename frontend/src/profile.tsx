@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom';
 import { api, type Couple, type Invite, type Me, type Theme } from './api';
 import { Avatar, Consent, Failure, Heading, Pending, field, submitForm } from './components';
 import { coupleQuery, meQuery, sessionsQuery } from './data';
+import { uploadPhoto } from './history';
+import { NotificationSettings, PrivacySettings } from './release-settings';
 
 const themeLabels: Record<Theme, string> = { system: 'Системная', dark: 'Тёмная', light: 'Светлая' };
 const shortDateTime = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
@@ -12,6 +14,17 @@ export function Profile({ me }: { me: Me }) {
   const client = useQueryClient();
   const couple = useQuery(coupleQuery);
   const sessions = useQuery(sessionsQuery);
+  const usage = useQuery({
+    queryKey: ['media-usage'],
+    queryFn: ({ signal }) => api<{ used_bytes: number; quota_bytes: number }>('/media/usage', { signal }),
+  });
+  const avatar = useMutation({
+    mutationFn: async (file: File | null) => {
+      const mediaId = file ? (await uploadPhoto(file, me.csrf_token)).id : null;
+      return api('/me/avatar', { method: 'PUT', csrf: me.csrf_token, body: { media_id: mediaId } });
+    },
+    onSuccess: () => { void client.invalidateQueries(meQuery); void client.invalidateQueries({ queryKey: ['media-usage'] }); },
+  });
   const change = useMutation({
     mutationFn: (body: { display_name: string } | { theme: Theme }) =>
       api('/me', { method: 'PATCH', csrf: me.csrf_token, body }),
@@ -36,7 +49,7 @@ export function Profile({ me }: { me: Me }) {
       <section className="card">
         <form className="form" onSubmit={submitForm(data => change.mutate({ display_name: field(data, 'name') }))}>
           <div className="row">
-            <Avatar name={me.display_name} />
+            <Avatar name={me.display_name} media={me.avatar_media_id} />
             <label className="grow">
               Твой профиль
               <input key={me.display_name} name="name" aria-label="Имя" defaultValue={me.display_name} required maxLength={60} />
@@ -44,7 +57,16 @@ export function Profile({ me }: { me: Me }) {
           </div>
           <button className="secondary" disabled={change.isPending}>Сохранить имя</button>
         </form>
-        {couple.data?.partner_name && <div className="listrow"><Avatar name={couple.data.partner_name} partner /><span className="grow">{couple.data.partner_name}</span></div>}
+        <div className="form avatar-form">
+          <label>Фотография профиля<input type="file" accept="image/jpeg,image/png,image/webp" disabled={avatar.isPending} onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            if (file) avatar.mutate(file);
+            event.currentTarget.value = '';
+          }} /></label>
+          {me.avatar_media_id && <button type="button" className="tiny" disabled={avatar.isPending} onClick={() => avatar.mutate(null)}>Убрать фотографию</button>}
+          {avatar.error && <Failure error={avatar.error} />}
+        </div>
+        {couple.data?.partner_name && <div className="listrow"><Avatar name={couple.data.partner_name} media={couple.data.partner_avatar} partner /><span className="grow">{couple.data.partner_name}</span></div>}
       </section>
       <h2 className="section-title">Оформление</h2>
       <div className="card">
@@ -58,6 +80,13 @@ export function Profile({ me }: { me: Me }) {
       {change.error && <Failure error={change.error} />}
       <h2 className="section-title">Настройки</h2>
       <Link className="listrow text-link" to="/setup">Настройки пары</Link>
+      <NotificationSettings me={me} />
+      <details className="card">
+        <summary>Установить Only Us</summary>
+        <p className="sub">На iPhone открой сайт в Safari, нажми «Поделиться» и «На экран “Домой”». Включи открытие как веб-приложения и нажми «Добавить».</p>
+        <p className="sub">В других браузерах используй команду установки приложения в меню.</p>
+      </details>
+      {usage.data && <p className="sub listrow">Фото занимают {Math.ceil(usage.data.used_bytes / 1048576)} МБ из {Math.round(usage.data.quota_bytes / 1073741824)} ГБ</p>}
       <h2 className="section-title">Сессии</h2>
       {sessions.isPending && <Pending />}
       {sessions.error && <Failure error={sessions.error} retry={sessions.refetch} />}
@@ -72,6 +101,7 @@ export function Profile({ me }: { me: Me }) {
         </div>
       ))}
       {leave.error && <Failure error={leave.error} />}
+      <PrivacySettings me={me} paired={Boolean(couple.data?.partner_name)} />
       <button className="secondary sign-out" disabled={leave.isPending} onClick={() => leave.mutate(null)}>Выйти</button>
     </>
   );

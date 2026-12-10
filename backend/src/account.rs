@@ -31,6 +31,7 @@ pub struct Registration {
 #[derive(Serialize)]
 pub struct Me {
     display_name: String,
+    avatar_media_id: Option<Uuid>,
     theme: String,
     slot: i16,
     csrf_token: String,
@@ -48,6 +49,7 @@ pub struct Couple {
     relationship_date: Option<NaiveDate>,
     timezone: String,
     partner_name: Option<String>,
+    partner_avatar: Option<Uuid>,
     days_together: Option<i64>,
     server_now: DateTime<Utc>,
 }
@@ -359,12 +361,16 @@ pub async fn logout(
     Mutation(auth): Mutation,
 ) -> ApiResult<(StatusCode, HeaderMap)> {
     revoke(&state.db, auth.user_id, auth.session_id).await?;
+    state
+        .realtime
+        .change(auth.couple_id, "session.updated", None, None);
     Ok((StatusCode::NO_CONTENT, state.session_cookie("", 0)?))
 }
 
 pub async fn me(auth: Auth) -> Json<Me> {
     Json(Me {
         display_name: auth.display_name,
+        avatar_media_id: auth.avatar_media_id,
         theme: auth.theme,
         slot: auth.slot,
         csrf_token: auth.csrf_token,
@@ -390,12 +396,15 @@ pub async fn patch_me(
     }
     sqlx::query("UPDATE users SET display_name = coalesce($2, display_name), theme = coalesce($3, theme) WHERE id = $1")
         .bind(auth.user_id).bind(name).bind(input.theme).execute(&state.db).await?;
+    state
+        .realtime
+        .change(auth.couple_id, "profile.updated", None, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn couple(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Couple>> {
     let couple = sqlx::query_as(
-        "SELECT c.title, c.relationship_date, c.timezone, partner.display_name AS partner_name,
+        "SELECT c.title, c.relationship_date, c.timezone, partner.display_name AS partner_name, partner.avatar_media_id AS partner_avatar,
             ((now() AT TIME ZONE c.timezone)::date - c.relationship_date)::bigint AS days_together,
             now() AS server_now
          FROM couples c
@@ -437,6 +446,9 @@ pub async fn patch_couple(
     .bind(timezone.name())
     .execute(&state.db)
     .await?;
+    state
+        .realtime
+        .change(auth.couple_id, "couple.updated", None, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -461,6 +473,9 @@ pub async fn delete_session(
     if !revoke(&state.db, auth.user_id, id).await? {
         return Err(ApiError::not_found());
     }
+    state
+        .realtime
+        .change(auth.couple_id, "session.updated", None, None);
     let headers = if id == auth.session_id {
         state.session_cookie("", 0)?
     } else {
@@ -598,5 +613,8 @@ pub async fn accept_invite(
     insert_member(&mut tx, couple_id, id, 2).await?;
     let cookie = new_session(&mut tx, &state, id).await?;
     tx.commit().await?;
+    state
+        .realtime
+        .change(couple_id, "couple.updated", None, None);
     Ok((StatusCode::CREATED, cookie))
 }

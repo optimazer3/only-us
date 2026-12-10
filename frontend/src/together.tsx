@@ -1,0 +1,273 @@
+import { useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation } from 'react-router-dom';
+import { api, type Me } from './api';
+import { Failure, Heading, Pending, Sheet, field, submitForm } from './components';
+import { coupleQuery } from './data';
+import { Icon } from './icons';
+import { TouchCard } from './touch';
+
+type Signal = 'hug' | 'miss';
+type Mood = { mine: boolean; mood: string; note: string };
+type Question = { local_date: string; prompt: string; mine: string | null; other: string | null; locked: boolean };
+type Ritual = { local_date: string; mine: string | null; result: 'match' | 'different' | null };
+type Letter = { id: string; mine: boolean; body: string | null; created_at: string; sent_at: string | null; opened_at: string | null };
+const moods = { happy: 'Радостно', calm: 'Спокойно', miss: 'Скучаю', tired: 'Усталость', sad: 'Грустно', support: 'Нужна поддержка' };
+const choices = { film: 'Посмотреть фильм', call: 'Созвониться', photo: 'Обменяться фото', talk: 'Просто поболтать' };
+const shortTime = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
+const questionKey = ['question'];
+const moodKey = ['moods'];
+const letterKey = ['letters'];
+
+export function SignalActions({ me, quick = false, compact = false }: { me: Me; quick?: boolean; compact?: boolean }) {
+  const client = useQueryClient();
+  const keys = useRef<Partial<Record<Signal, string>>>({});
+  const [sent, setSent] = useState<{ kind: Signal; token: number }>();
+  const send = useMutation({
+    mutationFn: (kind: Signal) => api('/signals', {
+      method: 'POST', csrf: me.csrf_token, body: { kind }, requestKey: (keys.current[kind] ??= crypto.randomUUID()),
+    }),
+    onSuccess: (_, kind) => {
+      delete keys.current[kind];
+      setSent({ kind, token: performance.now() });
+      void client.invalidateQueries({ queryKey: ['notifications'] });
+    },
+  });
+  return <section className={compact ? 'hero-signal' : 'signal-actions'}>
+    {compact ? <button type="button" className="icon-btn" aria-label="Обнять партнёра"
+      disabled={send.isPending} onClick={() => send.mutate('hug')}><Icon name="heart" /></button> : <div className="tiles">
+      <button type="button" className="tile" disabled={send.isPending} onClick={() => send.mutate('hug')}>
+        <Icon name="heart" /><strong>Обнять</strong><span>Чуть теплее на расстоянии</span>
+      </button>
+      <button type="button" className="tile" disabled={send.isPending} onClick={() => send.mutate('miss')}>
+        <Icon name="moon" /><strong>Скучаю</strong><span>Дать знать, что думаешь</span>
+      </button>
+      {quick && <>
+        <Link className="tile text-link" to="/together?compose=1"><Icon name="letter" /><strong>Послание</strong></Link>
+        <Link className="tile text-link" to="/together#mood"><Icon name="smile" /><strong>Настроение</strong></Link>
+      </>}
+    </div>}
+    {sent && <div className="signal-feedback" key={sent.token} role="status">
+      <div className="signal-pulse" aria-hidden="true"><Icon name={sent.kind === 'hug' ? 'heart' : 'moon'} /></div>
+      {sent.kind === 'hug' ? 'Объятие отправлено' : 'Сигнал отправлен'}
+    </div>}
+    {send.error && (compact ? <span className="sub hero-signal-error" role="status">Не отправлено</span> : <Failure error={send.error} />)}
+  </section>;
+}
+
+export function QuestionCard({ me }: { me: Me }) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const question = useQuery({
+    queryKey: questionKey, queryFn: ({ signal }) => api<Question>('/questions/today', { signal }), refetchInterval: 60_000,
+  });
+  const result = question.data;
+  const save = useMutation({
+    mutationFn: (body: string | null) => api('/questions/today/answer', {
+      method: body === null ? 'DELETE' : 'PUT', csrf: me.csrf_token,
+      body: { body, local_date: result?.local_date },
+    }),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: questionKey }); setEditing(false); },
+    onError: () => { void client.invalidateQueries({ queryKey: questionKey }); },
+  });
+  return <section className="qcard" id="question">
+    <div className="eyebrow">Вопрос дня</div>
+    {question.isPending && <Pending />}
+    {question.error && <Failure error={question.error} retry={question.refetch} />}
+    {result && <>
+      <h3>{result.prompt}</h3>
+      {result.mine && <div className="answer"><small>Твой ответ</small><p>{result.mine}</p></div>}
+      {result.other && <div className="answer"><small>Ответ партнёра</small><p>{result.other}</p></div>}
+      {result.mine && !result.locked && <p className="sub">Ответы откроются, когда вы ответите вдвоём.</p>}
+      {!result.locked && <button type="button" className="secondary" onClick={() => setEditing(true)}>
+        {result.mine ? 'Изменить ответ' : 'Ответить на вопрос'}
+      </button>}
+      {result.mine && <button className="tiny" type="button" disabled={save.isPending}
+        onClick={() => { if (confirm('Удалить свой ответ?')) save.mutate(null); }}>Удалить ответ</button>}
+    </>}
+    {save.error && !editing && <Failure error={save.error} />}
+    {editing && result && <Sheet title="Твой ответ" close={() => setEditing(false)}>
+      <form className="form" onSubmit={submitForm(data => save.mutate(field(data, 'body')))}>
+        <p>{result.prompt}</p>
+        <label>Ответ<textarea name="body" defaultValue={result.mine ?? ''} maxLength={2000} required /></label>
+        {save.error && <Failure error={save.error} />}
+        <button className="primary" disabled={save.isPending}>Сохранить ответ</button>
+      </form>
+    </Sheet>}
+  </section>;
+}
+
+function MoodCard({ me }: { me: Me }) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const query = useQuery({ queryKey: moodKey, queryFn: ({ signal }) => api<Mood[]>('/moods/current', { signal }), refetchInterval: 60_000 });
+  const mine = query.data?.find(mood => mood.mine);
+  const save = useMutation({
+    mutationFn: (data: FormData | null) => api('/moods/current', {
+      method: data ? 'PUT' : 'DELETE', csrf: me.csrf_token,
+      body: data ? { mood: field(data, 'mood'), note: field(data, 'note') } : undefined,
+    }),
+    onSuccess: () => { void client.invalidateQueries({ queryKey: moodKey }); setEditing(false); },
+  });
+  return <section className="card" id="mood">
+    <div className="row"><Icon name="smile" /><h3>Настроение</h3></div>
+    {query.isPending && <Pending />}
+    {query.error && <Failure error={query.error} retry={query.refetch} />}
+    {query.data?.map(mood => <div className="answer" key={String(mood.mine)}>
+      <small>{mood.mine ? 'У тебя' : 'У партнёра'}</small>
+      <p>{moods[mood.mood as keyof typeof moods]}</p>
+      {mood.note && <p className="sub">{mood.note}</p>}
+    </div>)}
+    <button className="secondary" type="button" onClick={() => setEditing(true)}>{mine ? 'Изменить настроение' : 'Поделиться настроением'}</button>
+    {editing && <Sheet title="Как ты сейчас?" close={() => setEditing(false)}>
+      <form className="form" onSubmit={submitForm(data => save.mutate(data))}>
+        <label>Настроение<select name="mood" defaultValue={mine?.mood}>
+          {Object.entries(moods).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+        </select></label>
+        <label>Заметка<textarea name="note" maxLength={400} defaultValue={mine?.note} /></label>
+        <p className="sub">Партнёр увидит это настроение в течение 24 часов.</p>
+        {save.error && <Failure error={save.error} />}
+        <button className="primary" disabled={save.isPending}>Поделиться</button>
+        {mine && <button className="secondary" type="button" disabled={save.isPending} onClick={() => save.mutate(null)}>Убрать настроение</button>}
+      </form>
+    </Sheet>}
+  </section>;
+}
+
+function RitualCard({ me }: { me: Me }) {
+  const client = useQueryClient();
+  const queryKey = ['ritual'];
+  const query = useQuery({
+    queryKey, queryFn: ({ signal }) => api<Ritual>('/rituals/today', { signal }), refetchInterval: 60_000,
+  });
+  const save = useMutation({
+    mutationFn: (choice: string | null) => api('/rituals/today/choice', {
+      method: choice ? 'PUT' : 'DELETE', csrf: me.csrf_token, body: { choice, local_date: query.data?.local_date },
+    }),
+    onSettled: () => client.invalidateQueries({ queryKey }),
+  });
+  const ritual = query.data;
+  return <section className="card ritual" id="ritual">
+    <div className="eyebrow">Маленький ритуал дня</div><h3>Чего хочется сегодня?</h3>
+    {query.isPending && <Pending />}
+    {query.error && <Failure error={query.error} retry={query.refetch} />}
+    {ritual && <>
+      <div className="ritual-options">{Object.entries(choices).map(([id, label]) =>
+        <button className="secondary" type="button" key={id} aria-pressed={ritual.mine === id}
+          disabled={!!ritual.result || save.isPending} onClick={() => save.mutate(id)}>{label}</button>)}</div>
+      {ritual.result ? <p role="status">{ritual.result === 'match' ? 'Вы выбрали одно и то же.' : 'Сегодня вы выбрали разное.'}</p>
+        : ritual.mine ? <><p className="sub">Ждём, когда партнёр выберет.</p>
+          <button type="button" className="tiny" disabled={save.isPending} onClick={() => save.mutate(null)}>Убрать выбор</button></>
+          : <p className="sub">Результат откроется после двух выборов.</p>}
+    </>}
+    {save.error && <Failure error={save.error} />}
+  </section>;
+}
+
+function Letters({ me }: { me: Me }) {
+  const client = useQueryClient();
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const linked = params.get('letter');
+  const [selected, setSelected] = useState<string | null | undefined>();
+  const [editing, setEditing] = useState(params.get('compose') === '1');
+  const active = selected === undefined ? linked : selected;
+  const close = () => { setSelected(null); setEditing(false); };
+  const query = useQuery({ queryKey: letterKey, queryFn: ({ signal }) => api<Letter[]>('/letters', { signal }) });
+  const detail = useQuery({
+    queryKey: [...letterKey, active], queryFn: ({ signal }) => api<Letter>('/letters/' + encodeURIComponent(active!), { signal }),
+    enabled: Boolean(active),
+  });
+  const invalidate = () => {
+    void client.invalidateQueries({ queryKey: letterKey });
+    void client.invalidateQueries({ queryKey: ['notifications'] });
+  };
+  const open = useMutation({
+    mutationFn: (id: string) => api<Letter>('/letters/' + id + '/open', { method: 'POST', csrf: me.csrf_token }),
+    onSuccess: (letter) => { client.setQueryData([...letterKey, letter.id], letter); invalidate(); },
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api('/letters/' + id, { method: 'DELETE', csrf: me.csrf_token }),
+    onSuccess: () => { invalidate(); close(); },
+  });
+  return <section className="card letters" id="letters">
+    <div className="row"><Icon name="letter" /><h3 className="grow">Послания</h3>
+      <button type="button" className="tiny" onClick={() => { setSelected(null); setEditing(true); }}>Написать</button>
+    </div>
+    {query.isPending && <Pending />}
+    {query.error && <Failure error={query.error} retry={query.refetch} />}
+    {query.data?.length === 0 && <p className="sub">Здесь будут ваши письма.</p>}
+    {query.data?.map(letter => <button type="button" className="letter-row row" key={letter.id}
+      onClick={() => { setSelected(letter.id); setEditing(letter.mine && !letter.sent_at); }}>
+      <Icon name="letter" />
+      <span className="grow">
+        <strong>{!letter.sent_at ? 'Черновик' : letter.mine ? 'Твоё послание' : letter.opened_at ? 'Послание от партнёра' : 'Запечатанное послание'}</strong>
+        <span className="sub block">{shortTime.format(new Date(letter.sent_at ?? letter.created_at))}</span>
+      </span><Icon name="chevron" />
+    </button>)}
+    {editing ? <LetterEditor me={me} draft={detail.data ?? query.data?.find(letter => letter.id === active)} done={() => { invalidate(); close(); }} close={close} />
+      : active && <Sheet title="Послание" close={close}>
+        {detail.isPending && <Pending />}
+        {detail.error && <Failure error={detail.error} retry={detail.refetch} />}
+        {detail.data && (detail.data.body === null ?
+          <div className="sealed-letter">
+            <Icon name="letter" />
+            <button type="button" className="primary" disabled={open.isPending} onClick={() => open.mutate(active)}>Открыть послание</button>
+          </div> : <p className="letter-body">{detail.data.body}</p>)}
+        {open.error && <Failure error={open.error} />}
+        {remove.error && <Failure error={remove.error} />}
+        {detail.data?.mine && <button type="button" className="tiny" disabled={remove.isPending}
+          onClick={() => { if (confirm('Удалить своё послание?')) remove.mutate(active); }}>Удалить послание</button>}
+      </Sheet>}
+  </section>;
+}
+
+function LetterEditor({ me, draft, done, close }: { me: Me; draft?: Letter; done: () => void; close: () => void }) {
+  const key = useRef(crypto.randomUUID());
+  const save = useMutation({
+    mutationFn: async ({ body, send }: { body: string; send: boolean }) => {
+      const row = await api<Letter>(draft ? '/letters/' + draft.id : '/letters', {
+        method: draft ? 'PATCH' : 'POST', csrf: me.csrf_token, requestKey: key.current, body: { body, draft: !send },
+      });
+      if (draft && send) await api('/letters/' + row.id + '/send', { method: 'POST', csrf: me.csrf_token });
+    },
+    onSuccess: done,
+  });
+  const erase = useMutation({
+    mutationFn: () => api('/letters/' + draft?.id, { method: 'DELETE', csrf: me.csrf_token }),
+    onSuccess: done,
+  });
+  return <Sheet title={draft ? 'Черновик' : 'Новое послание'} close={close}>
+    <form className="form" onSubmit={event => {
+      event.preventDefault();
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      save.mutate({ body: field(new FormData(event.currentTarget), 'body'), send: submitter?.getAttribute('value') === 'send' });
+    }}>
+      <label>Твоё письмо<textarea name="body" required maxLength={4000} defaultValue={draft?.body ?? ''} /></label>
+      {save.error && <Failure error={save.error} />}
+      {erase.error && <Failure error={erase.error} />}
+      <button className="primary" disabled={save.isPending} value="send">Запечатать и отправить</button>
+      <button className="secondary" disabled={save.isPending} value="draft">Сохранить черновик</button>
+      {draft && <button type="button" className="tiny" disabled={erase.isPending}
+        onClick={() => { if (confirm('Удалить черновик?')) erase.mutate(); }}>Удалить черновик</button>}
+    </form>
+  </Sheet>;
+}
+
+export function Together({ me }: { me: Me }) {
+  const couple = useQuery(coupleQuery);
+  return <>
+    <Heading title="Ближе.">Даже когда мы далеко друг от друга.</Heading>
+    {couple.isPending && <Pending />}
+    {couple.error && <Failure error={couple.error} retry={couple.refetch} />}
+    {couple.data && !couple.data.partner_name && <Link className="primary" to="/setup">Пригласить партнёра</Link>}
+    {couple.data?.partner_name && <>
+      <TouchCard me={me} />
+      <RitualCard me={me} />
+      <QuestionCard me={me} />
+      <Letters me={me} />
+      <SignalActions me={me} />
+      <MoodCard me={me} />
+    </>}
+  </>;
+}

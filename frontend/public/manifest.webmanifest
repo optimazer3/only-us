@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Only Us",
+  "short_name": "Only Us",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111311",
+  "theme_color": "#111311",
+  "icons": [
+    { "src": "/assets/only-us-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/only-us-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/only-us-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

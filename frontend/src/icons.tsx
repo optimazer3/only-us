@@ -18,6 +18,12 @@ const paths = {
     <path d="M4.6 20v-1.6a5.8 5.8 0 0 1 5.8-5.8h3.2a5.8 5.8 0 0 1 5.8 5.8V20" />
   </>,
   chevron: <path d="m9 6 6 6-6 6" />,
+  check: <path d="m5 12 4 4L19 6" />,
+  spark: <path d="M12 2c0 6-4 10-10 10 6 0 10 4 10 10 0-6 4-10 10-10-6 0-10-4-10-10Z" />,
+  bell: <path d="M5 10a7 7 0 0 1 14 0c0 4 1 5 2 6H3c1-1 2-2 2-6m7 11a3 3 0 0 0 3-2" />,
+  letter: <><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 7 8 6 8-6" /></>,
+  moon: <path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.7 8.7 0 1 0 20 15.5Z" />,
+  smile: <><circle cx="12" cy="12" r="9" /><path d="M8 14a4.7 4.7 0 0 0 8 0M9 10h.01M15 10h.01" /></>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;

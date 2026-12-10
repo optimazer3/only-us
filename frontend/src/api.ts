@@ -2,6 +2,7 @@ export type Theme = 'system' | 'dark' | 'light';
 
 export interface Me {
   display_name: string;
+  avatar_media_id?: string | null;
   theme: Theme;
   slot: 1 | 2;
   csrf_token: string;
@@ -12,6 +13,7 @@ export interface Couple {
   relationship_date: string | null;
   timezone: string;
   partner_name: string | null;
+  partner_avatar?: string | null;
   days_together: number | null;
   server_now: string;
 }
@@ -29,22 +31,25 @@ export interface Session {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly version?: number) {
     super(message);
   }
 }
 
 interface ApiOptions {
-  method?: 'POST' | 'PATCH' | 'DELETE';
-  body?: object;
+  method?: 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  body?: object | FormData;
   csrf?: string;
+  requestKey?: string;
   signal?: AbortSignal;
 }
 
 export async function api<T = void>(path: string, options: ApiOptions = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' });
-  if (options.body) headers.set('Content-Type', 'application/json');
+  const form = options.body instanceof FormData;
+  if (options.body && !form) headers.set('Content-Type', 'application/json');
   if (options.csrf) headers.set('X-CSRF-Token', options.csrf);
+  if (options.requestKey) headers.set('Idempotency-Key', options.requestKey);
 
   let response: Response;
   try {
@@ -54,7 +59,7 @@ export async function api<T = void>(path: string, options: ApiOptions = {}): Pro
       cache: 'no-store',
       headers,
       signal: options.signal,
-      body: options.body ? JSON.stringify(options.body) : undefined,
+      body: form ? options.body as FormData : options.body ? JSON.stringify(options.body) : undefined,
     });
   } catch (error) {
     if (options.signal?.aborted) throw error;
@@ -62,7 +67,7 @@ export async function api<T = void>(path: string, options: ApiOptions = {}): Pro
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(response.status, body?.message ?? 'Сервис временно недоступен');
+    throw new ApiError(response.status, body?.message ?? 'Сервис временно недоступен', body?.version);
   }
   if (response.status === 204) return undefined as T;
   const content = await response.text();

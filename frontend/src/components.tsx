@@ -1,7 +1,7 @@
-import { useId, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
-export function Brand() {
+export function Brand({ children }: { children?: ReactNode }) {
   return (
     <header className="top">
       <Link to="/" className="brand" aria-label="Only Us, главная">
@@ -14,6 +14,7 @@ export function Brand() {
           <span className="brand-sub">Пространство для двоих</span>
         </span>
       </Link>
+      {children}
     </header>
   );
 }
@@ -40,9 +41,43 @@ export function Failure({ error, retry }: { error: Error; retry?: () => unknown 
   );
 }
 
-export function Avatar({ name, partner = false }: { name: string; partner?: boolean }) {
+export function Avatar({ name, partner = false, media }: { name: string; partner?: boolean; media?: string | null }) {
   const initial = Array.from(name)[0]?.toLocaleUpperCase('ru');
-  return <span className={partner ? 'avatar partner' : 'avatar'} aria-hidden="true">{initial}</span>;
+  return <span className={partner ? 'avatar partner' : 'avatar'} aria-hidden="true">
+    {media ? <img src={photoUrl(media)} alt="" /> : initial}
+  </span>;
+}
+
+export function photoUrl(id: string, thumbnail = true) {
+  return '/api/v1/media/' + encodeURIComponent(id) + (thumbnail ? '/thumb' : '');
+}
+
+export function Sheet({ title, children, close, fullscreen = false }: { title: string; children: ReactNode; close: () => void; fullscreen?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => { dialog?.close(); };
+  }, []);
+  return (
+    <dialog ref={ref} className={fullscreen ? 'sheet fullscreen' : 'sheet'} aria-labelledby={titleId} onCancel={event => {
+      event.preventDefault();
+      close();
+    }}>
+      <header className="row sheet-heading">
+        <h2 className="grow" id={titleId}>{title}</h2>
+        <button type="button" className="icon-btn" onClick={close} aria-label="Закрыть">
+          <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+export function localDate(date = new Date(), timeZone?: string) {
+  return new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone }).format(date);
 }
 
 export function Consent() {

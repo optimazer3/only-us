@@ -17,12 +17,19 @@ use uuid::Uuid;
 
 use crate::{
     account,
+    media::{self, MediaStore},
+    notifications, plans,
+    realtime::{self, Realtime},
     security::{self, RateLimit},
+    together,
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub realtime: Realtime,
+    pub media: MediaStore,
+    pub push: Option<Arc<crate::push::Push>>,
     pub dummy_hash: Arc<str>,
     pub login_rate: Arc<RateLimit>,
     pub invite_rate: Arc<RateLimit>,
@@ -35,7 +42,9 @@ impl AppState {
     pub fn from_env(db: PgPool, bind: SocketAddr) -> Result<Self, Box<dyn std::error::Error>> {
         let origin = std::env::var("APP_ORIGIN").map_err(|_| "Укажите APP_ORIGIN в .env")?;
         let allow_insecure = std::env::var("ALLOW_INSECURE_LOOPBACK").as_deref() == Ok("1");
-        Self::new(db, bind, origin, allow_insecure)
+        let mut state = Self::new(db, bind, origin, allow_insecure)?;
+        state.push = crate::push::Push::from_env()?;
+        Ok(state)
     }
 
     pub fn new(
@@ -62,6 +71,9 @@ impl AppState {
             security::hash_password(&dummy_secret).map_err(|_| "Не удалось настроить Argon2id")?;
         Ok(Self {
             db,
+            realtime: Realtime::new(),
+            media: MediaStore::from_env(),
+            push: None,
             dummy_hash: dummy_hash.into(),
             origin: origin.into(),
             insecure_loopback,
@@ -118,10 +130,18 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
+        .merge(plans::routes())
+        .merge(media::routes())
+        .merge(notifications::routes())
+        .merge(together::routes())
+        .merge(realtime::routes())
+        .merge(crate::push::routes())
+        .merge(crate::privacy::routes())
         .route("/auth/login", post(account::login))
         .route("/auth/register", post(account::register_first))
         .route("/auth/logout", post(account::logout))
         .route("/me", get(account::me).patch(account::patch_me))
+        .route("/home", get(home))
         .route("/couple", get(account::couple).patch(account::patch_couple))
         .route("/invites", post(account::create_invite))
         .route(
@@ -148,6 +168,31 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+#[derive(Serialize)]
+struct HomeSnapshot {
+    server_now: chrono::DateTime<chrono::Utc>,
+    presence: Option<realtime::Presence>,
+    meeting: plans::NextMeeting,
+    touch: together::Touch,
+}
+
+async fn home(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<HomeSnapshot>> {
+    let (presence, meeting, touch) = tokio::try_join!(
+        realtime::presence_snapshot(&state, &auth),
+        plans::meeting_snapshot(&state.db, auth.couple_id),
+        together::touch_snapshot(&state.db, &auth),
+    )?;
+    Ok(Json(HomeSnapshot {
+        server_now: chrono::Utc::now(),
+        presence,
+        meeting,
+        touch,
+    }))
+}
+
 pub fn serve_frontend(router: Router, directory: &Path) -> std::io::Result<Router> {
     let index = directory.join("index.html");
     if !index.is_file() {
@@ -158,6 +203,11 @@ pub fn serve_frontend(router: Router, directory: &Path) -> std::io::Result<Route
     }
     Ok(router
         .nest_service("/assets", ServeDir::new(directory.join("assets")))
+        .route_service(
+            "/manifest.webmanifest",
+            ServeFile::new(directory.join("manifest.webmanifest")),
+        )
+        .route_service("/sw.js", ServeFile::new(directory.join("sw.js")))
         .fallback_service(ServeFile::new(index)))
 }
 
@@ -217,6 +267,7 @@ pub struct Auth {
     pub couple_id: Uuid,
     pub slot: i16,
     pub display_name: String,
+    pub avatar_media_id: Option<Uuid>,
     pub theme: String,
     pub csrf_token: String,
 }
@@ -228,6 +279,7 @@ struct AuthRow {
     couple_id: Uuid,
     slot: i16,
     display_name: String,
+    avatar_media_id: Option<Uuid>,
     theme: String,
 }
 
@@ -246,7 +298,7 @@ impl FromRequestParts<AppState> for Auth {
             .filter(|value| security::valid_token(value))
             .ok_or_else(ApiError::unauthorized)?;
         let row: AuthRow = sqlx::query_as(
-            "SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.theme, m.couple_id, m.slot
+            "SELECT s.id AS session_id, u.id AS user_id, u.display_name, u.avatar_media_id, u.theme, m.couple_id, m.slot
              FROM sessions s JOIN users u ON u.id = s.user_id JOIN couple_members m ON m.user_id = u.id
              WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
         ).bind(security::digest(b"only-us-session", token))
@@ -264,6 +316,7 @@ impl FromRequestParts<AppState> for Auth {
             couple_id: row.couple_id,
             slot: row.slot,
             display_name: row.display_name,
+            avatar_media_id: row.avatar_media_id,
             theme: row.theme,
             csrf_token: security::csrf_token(token),
         })
@@ -298,6 +351,7 @@ pub struct ApiError {
     code: &'static str,
     message: &'static str,
     request_id: Uuid,
+    version: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -305,15 +359,18 @@ struct ErrorBody {
     code: &'static str,
     message: &'static str,
     request_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i32>,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
         Self {
             status,
             code,
             message,
             request_id: Uuid::new_v4(),
+            version: None,
         }
     }
 
@@ -323,6 +380,16 @@ impl ApiError {
 
     pub fn conflict(message: &'static str) -> Self {
         Self::new(StatusCode::CONFLICT, "CONFLICT", message)
+    }
+
+    pub fn stale(version: i32) -> Self {
+        let mut error = Self::new(
+            StatusCode::CONFLICT,
+            "STALE_VERSION",
+            "Запись изменилась. Откройте свежую версию.",
+        );
+        error.version = Some(version);
+        error
     }
 
     pub fn unauthorized() -> Self {
@@ -396,6 +463,7 @@ impl IntoResponse for ApiError {
             code: self.code,
             message: self.message,
             request_id: self.request_id,
+            version: self.version,
         };
         let mut response = (self.status, Json(body)).into_response();
         if self.status == StatusCode::TOO_MANY_REQUESTS {
