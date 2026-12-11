@@ -70,7 +70,7 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await card.scrollIntoViewIfNeeded();
     const geometry = () => card.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
-      return { x, y, width, height, scroll: window.scrollY };
+      return { x, y, width, height, scroll: node.closest('.tab-scroll')?.scrollTop };
     });
     const idle = await geometry();
     await partner.getByRole('button', { name: 'Коснуться' }).click();
@@ -115,7 +115,7 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
         if (width === 390) {
           await expect(page.locator('.tab-content')).toHaveCSS('opacity', '1');
-          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.locator('.tab-scroll').evaluate(scroll => { scroll.scrollTop = 0; });
           await page.screenshot({ path: info.outputPath('mvp-' + tab + '.png') });
         }
       }

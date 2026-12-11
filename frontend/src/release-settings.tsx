@@ -6,7 +6,7 @@ import { meQuery } from './data';
 
 type Preferences = {
   enabled: boolean; signals: boolean; touch: boolean; letters: boolean; daily: boolean; meetings: boolean;
-  timezone: string; quiet_start: string | null; quiet_end: string | null; meeting_minutes: number;
+  meeting_minutes: number;
 };
 type PushSettings = { public_key: string | null; device_registered: boolean; preferences: Preferences };
 const categories = { signals: 'Объятия и «Скучаю»', touch: 'Касания', letters: 'Послания', daily: 'Вопрос и ритуал дня', meetings: 'Встречи' };
@@ -69,7 +69,6 @@ function PushForm({ me }: { me: Me }) {
   if (settings.isPending) return <Pending />;
   if (!result || settings.error) return settings.error && <Failure error={settings.error} retry={settings.refetch} />;
   const preferences = result.preferences;
-  const zones = [...new Set([preferences.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])];
   return <>
     {result.public_key && browserSupported ? <button className="secondary" type="button" disabled={device.isPending}
       onClick={() => device.mutate(!result.device_registered)}>{result.device_registered ? 'Отключить на этом устройстве' : 'Включить на этом устройстве'}</button>
@@ -79,9 +78,7 @@ function PushForm({ me }: { me: Me }) {
     <form className="form" key={JSON.stringify(preferences)} onSubmit={submitForm(data => {
       save.mutate({
         enabled: data.has('enabled'), signals: data.has('signals'), touch: data.has('touch'), letters: data.has('letters'),
-        daily: data.has('daily'), meetings: data.has('meetings'), timezone: field(data, 'timezone'),
-        quiet_start: field(data, 'quiet_start') ? field(data, 'quiet_start') + ':00' : null,
-        quiet_end: field(data, 'quiet_end') ? field(data, 'quiet_end') + ':00' : null,
+        daily: data.has('daily'), meetings: data.has('meetings'),
         meeting_minutes: Number(field(data, 'meeting_minutes')),
       });
     })}>
@@ -90,11 +87,6 @@ function PushForm({ me }: { me: Me }) {
         {Object.entries(categories).map(([id, label]) => <label className="row check-label" key={id}>
           <input type="checkbox" name={id} defaultChecked={preferences[id as keyof typeof categories]} />{label}
         </label>)}
-      </fieldset>
-      <fieldset className="form"><legend>Тихие часы</legend>
-        <label>С<input type="time" name="quiet_start" defaultValue={preferences.quiet_start?.slice(0, 5)} /></label>
-        <label>До<input type="time" name="quiet_end" defaultValue={preferences.quiet_end?.slice(0, 5)} /></label>
-        <label>Часовой пояс<select name="timezone" defaultValue={preferences.timezone}>{zones.map(zone => <option key={zone}>{zone}</option>)}</select></label>
       </fieldset>
       <label>Второе напоминание о встрече<select name="meeting_minutes" defaultValue={preferences.meeting_minutes}>
         {[15, 30, 60, 120].map(value => <option key={value} value={value}>За {value} мин</option>)}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 export function Brand({ children }: { children?: ReactNode }) {
@@ -55,19 +55,35 @@ export function photoUrl(id: string, thumbnail = true) {
 export function Sheet({ title, children, close, fullscreen = false }: { title: string; children: ReactNode; close: () => void; fullscreen?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => { dialog?.close(); };
   }, []);
+  function dismiss() {
+    const dialog = ref.current;
+    if (!dialog?.open || dialog.hasAttribute('data-closing')) return;
+    const style = getComputedStyle(dialog);
+    dialog.style.setProperty('--sheet-exit-opacity', style.opacity);
+    dialog.style.setProperty('--sheet-exit-transform', style.transform);
+    dialog.setAttribute('data-closing', '');
+    const finish = () => {
+      if (!dialog.open) return;
+      dialog.close();
+      close();
+    };
+    const animations = dialog.getAnimations();
+    if (animations.length) void Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
+    else finish();
+  }
   return (
     <dialog ref={ref} className={fullscreen ? 'sheet fullscreen' : 'sheet'} aria-labelledby={titleId} onCancel={event => {
       event.preventDefault();
-      close();
+      dismiss();
     }}>
       <header className="row sheet-heading">
         <h2 className="grow" id={titleId}>{title}</h2>
-        <button type="button" className="icon-btn" onClick={close} aria-label="Закрыть">
+        <button type="button" className="icon-btn" onClick={dismiss} aria-label="Закрыть">
           <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
       </header>

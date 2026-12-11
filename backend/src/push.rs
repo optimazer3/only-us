@@ -7,8 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, NaiveTime, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use url::Url;
@@ -88,9 +87,6 @@ struct Preferences {
     letters: bool,
     daily: bool,
     meetings: bool,
-    timezone: String,
-    quiet_start: Option<NaiveTime>,
-    quiet_end: Option<NaiveTime>,
     meeting_minutes: i32,
 }
 
@@ -105,8 +101,7 @@ async fn settings(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<S
     let preferences = sqlx::query_as(
         "SELECT coalesce(p.enabled,false) AS enabled,coalesce(p.signals,true) AS signals,
          coalesce(p.touch,true) AS touch,coalesce(p.letters,true) AS letters,coalesce(p.daily,true) AS daily,
-         coalesce(p.meetings,true) AS meetings,coalesce(p.timezone,c.timezone) AS timezone,
-         p.quiet_start,p.quiet_end,coalesce(p.meeting_minutes,60) AS meeting_minutes
+         coalesce(p.meetings,true) AS meetings,coalesce(p.meeting_minutes,60) AS meeting_minutes
          FROM couples c LEFT JOIN push_preferences p ON p.user_id=$1 WHERE c.id=$2"
     ).bind(auth.user_id).bind(auth.couple_id).fetch_one(&state.db).await?;
     let device_registered = sqlx::query_scalar(
@@ -132,29 +127,17 @@ async fn update_settings(
     Mutation(auth): Mutation,
     ApiJson(input): ApiJson<Preferences>,
 ) -> ApiResult<StatusCode> {
-    if input.timezone.parse::<Tz>().is_err()
-        || !matches!(input.meeting_minutes, 15 | 30 | 60 | 120)
-        || !matches!(
-            (input.quiet_start, input.quiet_end),
-            (None, None) | (Some(_), Some(_))
-        )
-        || input
-            .quiet_start
-            .is_some_and(|start| Some(start) == input.quiet_end)
-    {
-        return Err(ApiError::invalid(
-            "Проверьте время, часовой пояс и напоминания",
-        ));
+    if !matches!(input.meeting_minutes, 15 | 30 | 60 | 120) {
+        return Err(ApiError::invalid("Проверьте время напоминания"));
     }
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "INSERT INTO push_preferences(user_id,enabled,signals,touch,letters,daily,meetings,timezone,quiet_start,quiet_end,meeting_minutes)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        "INSERT INTO push_preferences(user_id,enabled,signals,touch,letters,daily,meetings,meeting_minutes)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (user_id) DO UPDATE SET enabled=EXCLUDED.enabled,signals=EXCLUDED.signals,touch=EXCLUDED.touch,
-         letters=EXCLUDED.letters,daily=EXCLUDED.daily,meetings=EXCLUDED.meetings,timezone=EXCLUDED.timezone,
-         quiet_start=EXCLUDED.quiet_start,quiet_end=EXCLUDED.quiet_end,meeting_minutes=EXCLUDED.meeting_minutes"
+         letters=EXCLUDED.letters,daily=EXCLUDED.daily,meetings=EXCLUDED.meetings,meeting_minutes=EXCLUDED.meeting_minutes"
     ).bind(auth.user_id).bind(input.enabled).bind(input.signals).bind(input.touch).bind(input.letters)
-        .bind(input.daily).bind(input.meetings).bind(input.timezone).bind(input.quiet_start).bind(input.quiet_end)
+        .bind(input.daily).bind(input.meetings)
         .bind(input.meeting_minutes).execute(&mut *tx).await?;
     if !input.enabled {
         sqlx::query("DELETE FROM push_outbox q USING push_subscriptions d WHERE d.id=q.device_id AND d.user_id=$1")
@@ -291,7 +274,6 @@ struct Job {
     kind: String,
     entity_id: Uuid,
     allowed: bool,
-    in_quiet: bool,
 }
 
 async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
@@ -312,12 +294,9 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
               WHERE m.id=n.entity_id AND e.kind='meeting' AND e.starts_at=m.meeting_at AND e.starts_at>now()
                 AND m.lead_minutes IN (1440,coalesce(p.meeting_minutes,60)))
             WHEN 'hug' THEN p.signals WHEN 'miss' THEN p.signals ELSE p.daily END
-          ),false) AS allowed,
-          coalesce(CASE WHEN p.quiet_start<p.quiet_end THEN local.time>=p.quiet_start AND local.time<p.quiet_end
-              ELSE local.time>=p.quiet_start OR local.time<p.quiet_end END,false) AS in_quiet
+          ),false) AS allowed
         FROM job q JOIN push_subscriptions d ON d.id=q.device_id JOIN notifications n ON n.id=q.notice_id
-        JOIN sessions s ON s.id=d.session_id JOIN push_preferences p ON p.user_id=d.user_id
-        CROSS JOIN LATERAL (SELECT (now() AT TIME ZONE p.timezone)::time) local(time)"
+        JOIN sessions s ON s.id=d.session_id JOIN push_preferences p ON p.user_id=d.user_id"
     ).fetch_optional(db).await
 }
 
@@ -379,21 +358,21 @@ async fn work(state: &AppState) -> Result<(), sqlx::Error> {
         };
         let mut retry = None;
         let mut attempts = job.attempts;
-        if job.allowed && Utc::now() < job.deadline && attempts < 5 {
-            if job.in_quiet {
-                retry = Some(60);
-            } else if let Some(status) = push.deliver(&job).await {
-                attempts += 1;
-                if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
-                    sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
-                        .bind(job.device_id)
-                        .execute(&state.db)
-                        .await?;
-                    continue;
-                }
-                if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-                    retry = Some(15 * 2_i32.pow(attempts as u32));
-                }
+        if job.allowed
+            && Utc::now() < job.deadline
+            && attempts < 5
+            && let Some(status) = push.deliver(&job).await
+        {
+            attempts += 1;
+            if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
+                sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
+                    .bind(job.device_id)
+                    .execute(&state.db)
+                    .await?;
+                continue;
+            }
+            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                retry = Some(15 * 2_i32.pow(attempts as u32));
             }
         }
         if let Some(delay) = retry {
@@ -441,7 +420,7 @@ mod tests {
     use serde_json::json;
 
     #[sqlx::test]
-    async fn queues_once_per_recipient_defers_quiet_and_deduplicates_reminders(db: PgPool) {
+    async fn queues_once_ignores_legacy_quiet_hours_and_deduplicates_reminders(db: PgPool) {
         let (app, first, second) = pair_fixture(&db).await;
         let recipient: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE login='second'")
             .fetch_one(&db)
@@ -456,12 +435,16 @@ mod tests {
             "/push/settings",
             Some(json!({
                 "enabled":true, "signals":true, "touch":true, "letters":true,
-                "daily":true, "meetings":true, "timezone":"UTC", "meeting_minutes":60,
-                "quiet_start":"00:00:00", "quiet_end":"23:59:59"
+                "daily":true, "meetings":true, "meeting_minutes":60
             })),
             &second,
         )
         .await;
+        sqlx::query("UPDATE push_preferences SET quiet_start='00:00', quiet_end='23:59:59' WHERE user_id=$1")
+            .bind(recipient)
+            .execute(&db)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO push_subscriptions(user_id,session_id,endpoint,p256dh,auth_key)
             SELECT $1,id,'https://fcm.googleapis.com/fcm/send/fixture',$2,$3 FROM sessions WHERE user_id=$1")
             .bind(recipient).bind(&bytes).bind(vec![3_u8;16]).execute(&db).await.unwrap();
@@ -481,7 +464,7 @@ mod tests {
         assert_eq!(pending, 1);
         let job = next_job(&db).await.unwrap().unwrap();
         assert_eq!(job.kind, "miss");
-        assert!(job.allowed && job.in_quiet);
+        assert!(job.allowed);
         assert!(next_job(&db).await.unwrap().is_none());
         let target = endpoint(&job.endpoint).unwrap();
         assert!(endpoint("https://fcm.googleapis.com.evil.example/token").is_err());

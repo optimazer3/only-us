@@ -25,7 +25,7 @@
 | GET, POST /letters, GET/PATCH/DELETE /letters/{id} | Метаданные посланий и собственные черновики. Письмо открывает получатель |
 | POST /letters/{id}/send, POST /letters/{id}/open | Отправка своего черновика и раскрытие полученного послания |
 | GET /notifications, POST /notifications/read | Лента с фильтрами `all/new/incoming`, курсор `before`, отметки для своего аккаунта |
-| GET, PUT /push/settings | Публичный VAPID-ключ, категории, тихие часы и напоминания |
+| GET, PUT /push/settings | Публичный VAPID-ключ, категории и напоминания |
 | POST, DELETE /push/subscriptions | Подписка текущей сессии на устройство и её отзыв |
 | GET /me/export | JSON с доступными текущему аккаунту записями и ссылками на разрешённые фото |
 | POST /me/delete | Удаление своего аккаунта после повторной проверки пароля |

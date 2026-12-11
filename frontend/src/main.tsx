@@ -1,11 +1,11 @@
-import { StrictMode, useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { LazyMotion, useReducedMotion } from 'motion/react';
 import * as m from 'motion/react-m';
 import {
   createBrowserRouter, Navigate, NavLink, Link, Outlet, RouterProvider, ScrollRestoration,
-  useLocation, useOutletContext,
+  matchPath, useLocation, useOutletContext,
 } from 'react-router-dom';
 import { Login, Registration } from './auth';
 import type { Me } from './api';
@@ -45,6 +45,19 @@ function subscribeToColorScheme(update: () => void) {
   return () => lightPreference.removeEventListener('change', update);
 }
 
+function PageShell({ me, children }: { me?: Me | null; children: ReactNode }) {
+  return <div className="shell">
+    <Brand>{me && <InboxButton me={me} />}</Brand>
+    <PwaStatus />
+    {children}
+  </div>;
+}
+
+function PageLayout() {
+  const me = useOutletContext<Me | null>();
+  return <main><PageShell me={me}><Outlet context={me} /></PageShell></main>;
+}
+
 function Root() {
   const me = useQuery(meQuery);
   useRealtime(me.data?.csrf_token);
@@ -57,13 +70,12 @@ function Root() {
   const setting = me.data?.theme ?? 'system';
   const theme = setting === 'system' ? (systemLight ? 'light' : 'dark') : setting;
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  const notice = me.isPending ? <Pending /> : me.error ? <Failure error={me.error} retry={me.refetch} /> : null;
   return (
     <>
-      <main className="shell">
-        <Brand>{me.data && <InboxButton me={me.data} />}</Brand>
-        <PwaStatus />
-        {me.isPending ? <Pending /> : me.error ? <Failure error={me.error} retry={me.refetch} /> : <Outlet context={me.data} />}
-      </main>
+      {notice
+        ? <main><PageShell>{notice}</PageShell></main>
+        : <Outlet context={me.data} />}
       <ScrollRestoration getKey={location => location.pathname} />
     </>
   );
@@ -99,41 +111,87 @@ function Private() {
 
 function TabLayout() {
   const me = useOutletContext<Me>();
-  const { pathname } = useLocation();
+  const { key, pathname, hash } = useLocation();
   const reduced = useReducedMotion();
-  const previousPath = useRef(pathname);
-  const tabIndex = tabs.findIndex(tab => tab.path === pathname);
-  const previous = tabs.findIndex(tab => tab.path === previousPath.current);
-  useEffect(() => { previousPath.current = pathname; }, [pathname]);
-  const direction = tabIndex >= previous ? 1 : -1;
+  const tabIndex = tabs.findIndex(tab => matchPath(tab.path, pathname));
+  const previousTab = useRef(tabIndex);
+  const scroller = useRef<HTMLElement>(null);
+  const positions = useRef(new Map<number, number>());
+  const direction = Math.sign(tabIndex - previousTab.current);
+  useLayoutEffect(() => { previousTab.current = tabIndex; }, [tabIndex]);
+
+  useLayoutEffect(() => {
+    const scroll = scroller.current;
+    if (!scroll) return;
+    const saved = positions.current.get(tabIndex) ?? 0;
+    const restore = () => {
+      const anchor = hash && document.getElementById(hash.slice(1));
+      if (anchor && scroll.contains(anchor)) {
+        anchor.scrollIntoView({ behavior: 'instant', block: 'start' });
+        return true;
+      }
+      scroll.scrollTo({ top: saved, behavior: 'instant' });
+      return !hash && Math.abs(scroll.scrollTop - saved) < 1;
+    };
+    if (restore()) return;
+
+    // A data-backed section can grow after the route has already rendered.
+    const lifetime = new AbortController();
+    const observer = new ResizeObserver(() => { if (restore()) stop(); });
+    function stop() {
+      observer.disconnect();
+      lifetime.abort();
+    }
+    observer.observe(scroll.firstElementChild!);
+    for (const event of ['pointerdown', 'wheel', 'keydown']) {
+      scroll.addEventListener(event, stop, { signal: lifetime.signal });
+    }
+    return stop;
+  }, [key, tabIndex, hash]);
+
   return (
-    <>
-      <m.div className="tab-content" key={pathname}
-        initial={reduced ? false : { opacity: 0, x: 8 * direction }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: .32, ease: [.2, .8, .2, 1] }}>
-        <Outlet context={me} />
-      </m.div>
+    <div className="tab-layout">
+      <main className="tab-scroll" ref={scroller} tabIndex={0} onScroll={event => {
+        positions.current.set(tabIndex, event.currentTarget.scrollTop);
+      }}>
+        <PageShell me={me}>
+          <m.div className="tab-content" key={tabIndex}
+            initial={reduced || !direction ? false : { opacity: .65, x: 12 * direction }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: .28, ease: [.2, .8, .2, 1] }}>
+            <Outlet context={me} />
+          </m.div>
+        </PageShell>
+      </main>
       <nav className="nav" aria-label="Основная навигация" style={{ '--tab': tabIndex } as CSSProperties}>
         <span className="nav-indicator" aria-hidden="true" />
         {tabs.map(tab => <NavLink key={tab.path} to={tab.path} end>
           <Icon name={tab.icon} /><span>{tab.label}</span>
         </NavLink>)}
       </nav>
-    </>
+    </div>
   );
 }
 
 const router = createBrowserRouter([{
   element: <Root />,
   children: [
-    { path: '/login', element: <LoginRoute /> },
-    { path: '/register', element: <RegisterRoute /> },
-    { path: '/invite', element: <InviteRoute /> },
+    {
+      element: <PageLayout />,
+      children: [
+        { path: '/login', element: <LoginRoute /> },
+        { path: '/register', element: <RegisterRoute /> },
+        { path: '/invite', element: <InviteRoute /> },
+        { path: '*', element: <><Heading title="Страница не найдена" /><Link className="tiny" to="/">На главную</Link></> },
+      ],
+    },
     {
       element: <Private />,
       children: [
-        { path: '/setup', Component: () => <Setup me={useOutletContext<Me>()} /> },
+        {
+          element: <PageLayout />,
+          children: [{ path: '/setup', Component: () => <Setup me={useOutletContext<Me>()} /> }],
+        },
         {
           element: <TabLayout />,
           children: [
@@ -146,7 +204,6 @@ const router = createBrowserRouter([{
         },
       ],
     },
-    { path: '*', element: <><Heading title="Страница не найдена" /><Link className="tiny" to="/">На главную</Link></> },
   ],
 }]);
 
