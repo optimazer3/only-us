@@ -19,7 +19,10 @@ use web_push_native::{
     p256::PublicKey,
 };
 
-use crate::api::{ApiError, ApiJson, ApiResult, AppState, Auth, Mutation};
+use crate::{
+    api::{ApiError, ApiJson, ApiResult, AppState, Auth, Mutation},
+    push_proxy,
+};
 
 pub struct Push {
     signing_key: ES256KeyPair,
@@ -40,16 +43,19 @@ impl Push {
         }
         let signing_key = ES256KeyPair::from_bytes(&URL_SAFE_NO_PAD.decode(private)?)
             .map_err(|_| "Invalid VAPID_PRIVATE key")?;
-        let client = reqwest::Client::builder()
+        let mut client = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()?;
+            .pool_idle_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(8));
+        if let Some(proxy) = push_proxy::client_proxy()? {
+            client = client.proxy(proxy);
+        }
         Ok(Some(Arc::new(Self {
             signing_key,
             subject,
-            client,
+            client: client.build()?,
         })))
     }
 }
@@ -155,6 +161,21 @@ struct Keys {
     auth: String,
 }
 
+pub fn allowed_provider(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        && (matches!(
+            host,
+            "fcm.googleapis.com" | "updates.push.services.mozilla.com"
+        ) || host.ends_with(".push.apple.com"))
+}
+
 fn endpoint(input: &str) -> ApiResult<Url> {
     let invalid = || ApiError::invalid("Адрес службы уведомлений не поддерживается");
     let url = Url::parse(input).map_err(|_| invalid())?;
@@ -166,10 +187,7 @@ fn endpoint(input: &str) -> ApiResult<Url> {
         || url.password().is_some()
         || url.fragment().is_some()
         || url.path() == "/"
-        || !(matches!(
-            host,
-            "fcm.googleapis.com" | "updates.push.services.mozilla.com" | "web.push.apple.com"
-        ) || host.ends_with(".push.apple.com"))
+        || !allowed_provider(host)
     {
         return Err(invalid());
     }
@@ -292,6 +310,7 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
 impl Push {
     async fn deliver(&self, job: &Job) -> Option<StatusCode> {
         let endpoint = endpoint(&job.endpoint).ok()?;
+        let provider = endpoint.host_str()?.to_owned();
         let key = PublicKey::from_sec1_bytes(&job.p256dh).ok()?;
         let auth = PushAuth::try_from(job.auth_key.as_slice()).ok()?;
         let route = match job.kind.as_str() {
@@ -318,7 +337,21 @@ impl Push {
             .body(bytes)
             .send()
             .await;
-        Some(response.map_or(StatusCode::SERVICE_UNAVAILABLE, |result| result.status()))
+        match response {
+            Ok(result) => {
+                let status = result.status();
+                if status.is_success() {
+                    tracing::info!(%provider, status = status.as_u16(), "Web Push accepted");
+                } else {
+                    tracing::warn!(%provider, status = status.as_u16(), "Web Push rejected");
+                }
+                Some(status)
+            }
+            Err(error) => {
+                tracing::warn!(%provider, timeout = error.is_timeout(), "Web Push transport failed");
+                Some(StatusCode::SERVICE_UNAVAILABLE)
+            }
+        }
     }
 }
 

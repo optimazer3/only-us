@@ -6,6 +6,7 @@ mod notifications;
 mod plans;
 mod privacy;
 mod push;
+mod push_proxy;
 mod realtime;
 mod security;
 #[cfg(test)]
@@ -30,6 +31,7 @@ enum Command {
     Migrate,
     SetupLink,
     GenerateVapid,
+    PushProxy,
     Bootstrap {
         #[arg(long)]
         login: String,
@@ -77,11 +79,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         push::generate_keys();
         return Ok(());
     }
+    if matches!(cli.command, Some(Command::PushProxy)) {
+        return push_proxy::run().await;
+    }
     dotenvy::dotenv().ok();
     let db = connect().await?;
 
     match cli.command.unwrap_or(Command::Serve) {
-        Command::GenerateVapid => unreachable!(),
+        Command::GenerateVapid | Command::PushProxy => unreachable!(),
         Command::Migrate => println!("Миграции применены."),
         Command::SetupLink => {
             let origin = std::env::var("APP_ORIGIN").map_err(|_| "Укажите APP_ORIGIN в .env")?;
