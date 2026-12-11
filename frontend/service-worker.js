@@ -2,6 +2,16 @@ const prefix = 'only-us-shell-';
 const version = prefix + '__ONLY_US_WORKER_VERSION__';
 const shell = new Set(["__ONLY_US_ASSETS__"]);
 const destinations = new Set(['/', '/history', '/together', '/plans', '/profile', '/setup', '/login', '/register', '/invite']);
+const notificationBodies = new Map([
+  ['hug', 'Лови объятие от своего человека.'],
+  ['miss', 'Твой человек скучает по тебе.'],
+  ['touch_wait', 'Твой человек протягивает руку. Ответишь?'],
+  ['touch_match', 'Ваши руки встретились.'],
+  ['letter', 'Для тебя оставили письмо.'],
+  ['question', 'Вы оба ответили. Теперь можно прочитать ответы друг друга.'],
+  ['ritual', 'Выборы сделаны. Посмотри, совпали ли они.'],
+]);
+const meetingLeads = new Map([[15, '15 минут'], [30, '30 минут'], [60, 'час'], [120, 'два часа']]);
 const offline = new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Only Us</title><body><main><h1>Only Us</h1><p>Нет связи. Подключись к интернету и попробуй снова.</p><a href="/">Обновить</a></main></body></html>', {
   headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
 });
@@ -39,14 +49,22 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push', event => {
   let route = '/';
   let tag = 'only-us';
+  let body = 'Новое событие в вашем пространстве';
   try {
     const data = event.data?.json();
     const url = new URL(data?.route ?? '/', self.location.origin);
     if (url.origin === self.location.origin && ['/together', '/plans'].includes(url.pathname)) route = url.pathname + url.search + url.hash;
     if (typeof data?.id === 'string') tag += '-' + data.id;
+    if (data?.kind === 'meeting') {
+      const lead = meetingLeads.get(data.lead_minutes);
+      body = data.lead_minutes === 1440 ? 'Уже завтра ваша встреча.'
+        : lead ? 'Скоро увидитесь. До встречи ' + lead + '.' : 'Скоро увидитесь.';
+    } else {
+      body = notificationBodies.get(data?.kind) ?? body;
+    }
   } catch { /* A generic notification is safe for malformed payloads. */ }
   event.waitUntil(self.registration.showNotification('Only Us', {
-    body: 'Новое событие в вашем пространстве', icon: '/assets/only-us-192.png', tag, data: { route },
+    body, icon: '/assets/only-us-192.png', tag, data: { route },
   }));
 });
 

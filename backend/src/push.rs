@@ -273,7 +273,27 @@ struct Job {
     auth_key: Vec<u8>,
     kind: String,
     entity_id: Uuid,
+    lead_minutes: Option<i32>,
     allowed: bool,
+}
+
+impl Job {
+    fn payload(&self) -> String {
+        let route = match self.kind.as_str() {
+            "letter" => format!("/together?letter={}", self.entity_id),
+            "meeting" => "/plans".into(),
+            "question" => "/together#question".into(),
+            "ritual" => "/together#ritual".into(),
+            _ => "/together".into(),
+        };
+        serde_json::json!({
+            "route": route,
+            "id": self.notice_id,
+            "kind": self.kind,
+            "lead_minutes": self.lead_minutes
+        })
+        .to_string()
+    }
 }
 
 async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
@@ -285,18 +305,19 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
             UPDATE push_outbox q SET available_at=now()+interval '30 seconds' FROM next
             WHERE q.notice_id=next.notice_id AND q.device_id=next.device_id RETURNING q.*
         )
-        SELECT q.notice_id,q.device_id,q.attempts,q.deadline,d.endpoint,d.p256dh,d.auth_key,n.kind,n.entity_id,
+        SELECT q.notice_id,q.device_id,q.attempts,q.deadline,d.endpoint,d.p256dh,d.auth_key,n.kind,n.entity_id,m.lead_minutes,
           coalesce(p.enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND n.read_at IS NULL AND (
             CASE n.kind WHEN 'letter' THEN p.letters AND EXISTS (SELECT 1 FROM letters l WHERE l.id=n.entity_id)
             WHEN 'touch_wait' THEN p.touch AND EXISTS (SELECT 1 FROM touch_rounds r WHERE r.id=n.entity_id AND r.status='waiting')
-            WHEN 'touch_match' THEN p.touch WHEN 'meeting' THEN p.meetings AND EXISTS (
-              SELECT 1 FROM meeting_reminders m JOIN events e ON e.id=m.event_id
-              WHERE m.id=n.entity_id AND e.kind='meeting' AND e.starts_at=m.meeting_at AND e.starts_at>now()
-                AND m.lead_minutes IN (1440,coalesce(p.meeting_minutes,60)))
+            WHEN 'touch_match' THEN p.touch
+            WHEN 'meeting' THEN p.meetings AND e.kind='meeting' AND e.starts_at=m.meeting_at AND e.starts_at>now()
+              AND m.lead_minutes IN (1440,p.meeting_minutes)
             WHEN 'hug' THEN p.signals WHEN 'miss' THEN p.signals ELSE p.daily END
           ),false) AS allowed
         FROM job q JOIN push_subscriptions d ON d.id=q.device_id JOIN notifications n ON n.id=q.notice_id
-        JOIN sessions s ON s.id=d.session_id JOIN push_preferences p ON p.user_id=d.user_id"
+        JOIN sessions s ON s.id=d.session_id JOIN push_preferences p ON p.user_id=d.user_id
+        LEFT JOIN meeting_reminders m ON n.kind='meeting' AND m.id=n.entity_id AND m.user_id=n.user_id
+        LEFT JOIN events e ON e.id=m.event_id AND e.couple_id=n.couple_id"
     ).fetch_optional(db).await
 }
 
@@ -306,19 +327,11 @@ impl Push {
         let provider = endpoint.host_str()?.to_owned();
         let key = PublicKey::from_sec1_bytes(&job.p256dh).ok()?;
         let auth = PushAuth::try_from(job.auth_key.as_slice()).ok()?;
-        let route = match job.kind.as_str() {
-            "letter" => format!("/together?letter={}", job.entity_id),
-            "meeting" => "/plans".into(),
-            "question" => "/together#question".into(),
-            "ritual" => "/together#ritual".into(),
-            _ => "/together".into(),
-        };
-        let payload = serde_json::json!({ "route": route, "id": job.notice_id }).to_string();
         let ttl = (job.deadline - Utc::now()).to_std().unwrap_or_default();
         let request = WebPushBuilder::new(endpoint.as_str().parse().ok()?, key, auth)
             .with_valid_duration(ttl)
             .with_vapid(&self.signing_key, &self.subject)
-            .build(payload)
+            .build(job.payload())
             .ok()?;
         let (parts, bytes) = request.into_parts();
         let topic = job.notice_id.simple().to_string();
@@ -435,7 +448,7 @@ mod tests {
             "/push/settings",
             Some(json!({
                 "enabled":true, "signals":true, "touch":true, "letters":true,
-                "daily":true, "meetings":true, "meeting_minutes":60
+                "daily":true, "meetings":true, "meeting_minutes":30
             })),
             &second,
         )
@@ -466,6 +479,11 @@ mod tests {
         assert_eq!(job.kind, "miss");
         assert!(job.allowed);
         assert!(next_job(&db).await.unwrap().is_none());
+        let payload = job.payload();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+            json!({"route":"/together", "id":job.notice_id, "kind":"miss", "lead_minutes":null})
+        );
         let target = endpoint(&job.endpoint).unwrap();
         assert!(endpoint("https://fcm.googleapis.com.evil.example/token").is_err());
         assert!(endpoint("http://127.0.0.1/token").is_err());
@@ -475,28 +493,35 @@ mod tests {
             PushAuth::try_from(job.auth_key.as_slice()).unwrap(),
         )
         .with_vapid(&key, "https://only-us.test")
-        .build("fixture plaintext")
+        .build(payload.clone())
         .unwrap();
         assert!(request.headers().contains_key("authorization"));
         assert_eq!(request.headers()["content-encoding"], "aes128gcm");
         assert!(
             !request
                 .body()
-                .windows(17)
-                .any(|chunk| chunk == b"fixture plaintext")
+                .windows(payload.len())
+                .any(|chunk| chunk == payload.as_bytes())
         );
+        sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
+            .bind(job.notice_id)
+            .execute(&db)
+            .await
+            .unwrap();
 
-        let starts = Utc::now() + chrono::Duration::minutes(59);
-        checked(
-            &app,
-            "POST",
-            "/events",
-            Some(json!({
-                "title":"Скоро встреча", "kind":"meeting", "starts_at":starts, "timezone":"UTC"
-            })),
-            &first,
-        )
-        .await;
+        for minutes in [29, 1439] {
+            let starts = Utc::now() + chrono::Duration::minutes(minutes);
+            checked(
+                &app,
+                "POST",
+                "/events",
+                Some(json!({
+                    "title":"Скоро встреча", "kind":"meeting", "starts_at":starts, "timezone":"UTC"
+                })),
+                &first,
+            )
+            .await;
+        }
         let state = AppState::new(
             db.clone(),
             "127.0.0.1:3080".parse().unwrap(),
@@ -511,6 +536,19 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
+        let mut leads = Vec::new();
+        for _ in 0..2 {
+            let job = next_job(&db).await.unwrap().unwrap();
+            assert!(job.allowed);
+            let lead = job.lead_minutes.unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&job.payload()).unwrap(),
+                json!({"route":"/plans", "id":job.notice_id, "kind":"meeting", "lead_minutes":lead})
+            );
+            leads.push(lead);
+        }
+        leads.sort_unstable();
+        assert_eq!(leads, [30, 1440]);
     }
 }
