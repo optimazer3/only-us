@@ -30,6 +30,7 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
     onSuccess: (_, kind) => {
       delete keys.current[kind];
       setSent({ kind, token: performance.now() });
+      navigator.vibrate?.(24);
       void client.invalidateQueries({ queryKey: ['notifications'] });
     },
   });

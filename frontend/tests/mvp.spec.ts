@@ -9,6 +9,15 @@ async function login(page: Page, name: string, password: string) {
 }
 
 test('two browsers synchronize plans, photos and emotional states', async ({ browser, page, baseURL }, info) => {
+  await page.addInitScript(() => {
+    let vibrations = 0;
+    Object.defineProperty(navigator, 'vibrate', {
+      value: () => {
+        document.documentElement.dataset.signalVibrations = String(++vibrations);
+        return true;
+      },
+    });
+  });
   const account = process.env.ONLY_US_MVP_LOGIN;
   const password = process.env.ONLY_US_MVP_PASSWORD;
   if (!account || !password || !baseURL) throw new Error('Use an isolated MVP fixture with ONLY_US_MVP_LOGIN and ONLY_US_MVP_PASSWORD.');
@@ -88,6 +97,7 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
 
     await page.getByRole('button', { name: 'Обнять' }).click();
     await expect(page.getByText('Объятие отправлено')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-signal-vibrations', '1');
     await partner.getByRole('button', { name: /^Уведомления/ }).click();
     await expect(partner.getByRole('dialog').getByText('Объятие')).toBeVisible();
     await partner.getByRole('button', { name: 'Закрыть' }).click();
@@ -148,10 +158,22 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     expect(cachedPaths.every(path => path === '/' || path.startsWith('/assets/'))).toBe(true);
     const manifest = await page.request.get('/manifest.webmanifest');
     expect((await manifest.json()).display).toBe('standalone');
+    await page.evaluate(() => {
+      navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'notification-link', target: '/together#question' },
+      }));
+    });
+    const newEvent = page.locator('.network-status').filter({ hasText: 'Новое событие' });
+    await expect(newEvent).toBeVisible();
+    await firstNav.getByRole('link', { name: 'Планы' }).click();
+    await expect(newEvent).toBeVisible();
+    await newEvent.getByRole('button', { name: 'Закрыть' }).click();
+    await firstNav.getByRole('link', { name: 'Главная' }).click();
     await page.context().setOffline(true);
     await expect(page.getByText('Нет связи. Отправка станет доступна после подключения.')).toBeVisible();
     await page.locator('.signal-actions').getByRole('button', { name: /Обнять/ }).click();
     await expect(page.getByText('Не удалось подключиться. Попробуйте ещё раз.')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-signal-vibrations', '1');
     await page.context().setOffline(false);
   } finally { await partnerContext.close(); }
 });

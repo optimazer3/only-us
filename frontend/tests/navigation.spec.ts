@@ -15,21 +15,35 @@ test('mobile tabs respond during scrolling and sheets respect motion preferences
 
   const nav = page.getByRole('navigation');
   const scrolling = page.locator('.tab-scroll');
+  const outgoingScroll = await scrolling.elementHandle();
+  expect(await nav.evaluate(element => innerHeight - element.getBoundingClientRect().bottom)).toBeGreaterThan(0);
   await scrolling.evaluate(async scroll => {
-    const history = document.querySelector('.nav a[href="/history"]')!;
+    const destination = document.querySelector('.nav a[href="/together"]')!;
     const end = scroll.scrollHeight - scroll.clientHeight;
-    history.addEventListener('pointerdown', () => {
-      history.setAttribute('data-scroll-in-flight', String(scroll.scrollTop > 0 && scroll.scrollTop < end));
+    destination.addEventListener('pointerdown', () => {
+      destination.setAttribute('data-scroll-in-flight', String(scroll.scrollTop > 0 && scroll.scrollTop < end));
     }, { once: true });
     const started = new Promise<void>(resolve => scroll.addEventListener('scroll', () => resolve(), { once: true }));
     scroll.scrollTo({ top: end, behavior: 'smooth' });
     await started;
   });
-  const history = nav.getByRole('link', { name: 'История' });
-  await history.tap();
-  await expect(history).toHaveAttribute('data-scroll-in-flight', 'true');
-  await expect(history).toHaveAttribute('aria-current', 'page');
-  await expect(page).toHaveURL(/\/history$/);
+  const together = nav.getByRole('link', { name: 'Вместе' });
+  await together.tap();
+  await expect(together).toHaveAttribute('data-scroll-in-flight', 'true');
+  await expect(together).toHaveAttribute('aria-current', 'page');
+  await expect(page).toHaveURL(/\/together$/);
+  await expect(page.locator('.together-live')).toBeVisible();
+  expect(await outgoingScroll.evaluate(element => element.isConnected)).toBe(false);
+  const incomingOffsets = await scrolling.evaluate(async scroll => {
+    const offsets: number[] = [];
+    for (let frame = 0; frame < 12; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      offsets.push(scroll.scrollTop);
+    }
+    return offsets;
+  });
+  expect(incomingOffsets).toEqual(Array(12).fill(0));
+  await outgoingScroll.dispose();
 
   await nav.getByRole('link', { name: 'Главная' }).tap();
   await expect(page.getByRole('heading', { name: /Хорошо, что/ })).toBeVisible();

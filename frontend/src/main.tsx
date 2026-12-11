@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { LazyMotion, useReducedMotion } from 'motion/react';
@@ -17,7 +17,7 @@ import { InboxButton } from './inbox';
 import { Icon, type IconName } from './icons';
 import { Profile, Setup } from './profile';
 import { Plans } from './plans';
-import { PwaStatus } from './pwa';
+import { PwaStatus, PwaStatusProvider } from './pwa';
 import { Together } from './together';
 import { useRealtime } from './live';
 import './styles.css';
@@ -72,12 +72,12 @@ function Root() {
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const notice = me.isPending ? <Pending /> : me.error ? <Failure error={me.error} retry={me.refetch} /> : null;
   return (
-    <>
+    <PwaStatusProvider>
       {notice
         ? <main><PageShell>{notice}</PageShell></main>
         : <Outlet context={me.data} />}
       <ScrollRestoration getKey={location => location.pathname} />
-    </>
+    </PwaStatusProvider>
   );
 }
 
@@ -111,19 +111,32 @@ function Private() {
 
 function TabLayout() {
   const me = useOutletContext<Me>();
-  const { key, pathname, hash } = useLocation();
+  const { pathname, hash } = useLocation();
   const reduced = useReducedMotion();
   const tabIndex = tabs.findIndex(tab => matchPath(tab.path, pathname));
   const previousTab = useRef(tabIndex);
   const scroller = useRef<HTMLElement>(null);
   const positions = useRef(new Map<number, number>());
+  const restoredScroller = useRef<HTMLElement>(null);
+  const attachScroller = useCallback((element: HTMLElement | null) => {
+    scroller.current = element;
+    if (!element) return;
+    return () => {
+      positions.current.set(tabIndex, element.scrollTop);
+      scroller.current = null;
+      restoredScroller.current = null;
+    };
+  }, [tabIndex]);
   const direction = Math.sign(tabIndex - previousTab.current);
   useLayoutEffect(() => { previousTab.current = tabIndex; }, [tabIndex]);
 
   useLayoutEffect(() => {
     const scroll = scroller.current;
     if (!scroll) return;
-    const saved = positions.current.get(tabIndex) ?? 0;
+    const newTab = restoredScroller.current !== scroll;
+    restoredScroller.current = scroll;
+    if (!newTab && !hash) return;
+    const saved = newTab ? positions.current.get(tabIndex) ?? 0 : scroll.scrollTop;
     const restore = () => {
       const anchor = hash && document.getElementById(hash.slice(1));
       if (anchor && scroll.contains(anchor)) {
@@ -147,15 +160,14 @@ function TabLayout() {
       scroll.addEventListener(event, stop, { signal: lifetime.signal });
     }
     return stop;
-  }, [key, tabIndex, hash]);
+  }, [tabIndex, hash]);
 
   return (
     <div className="tab-layout">
-      <main className="tab-scroll" ref={scroller} tabIndex={0} onScroll={event => {
-        positions.current.set(tabIndex, event.currentTarget.scrollTop);
-      }}>
+      {/* Safari can carry an active scroll into new content when it shares the same element. */}
+      <main className="tab-scroll" key={tabIndex} ref={attachScroller} tabIndex={0}>
         <PageShell me={me}>
-          <m.div className="tab-content" key={tabIndex}
+          <m.div className="tab-content"
             initial={reduced || !direction ? false : { opacity: .65, x: 12 * direction }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: .28, ease: [.2, .8, .2, 1] }}>

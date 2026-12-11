@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
+const Status = createContext<ReactNode>(null);
+
 export function PwaStatus() {
+  return useContext(Status);
+}
+
+export function PwaStatusProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState(navigator.onLine);
   const [update, setUpdate] = useState<ServiceWorker>();
   const [destination, setDestination] = useState<string>();
@@ -33,7 +39,7 @@ export function PwaStatus() {
     }).catch(() => undefined);
     return () => { active = false; lifetime.abort(); };
   }, []);
-  return <>
+  const status = <>
     {!online && <p className="network-status" role="status">Нет связи. Отправка станет доступна после подключения.</p>}
     {update && <div className="row network-status"><span className="grow">Доступна новая версия</span>
       <button className="tiny" type="button" onClick={() => {
@@ -47,4 +53,5 @@ export function PwaStatus() {
       <button className="tiny" type="button" onClick={() => setDestination(undefined)}>Закрыть</button>
     </div>}
   </>;
+  return <Status.Provider value={status}>{children}</Status.Provider>;
 }
