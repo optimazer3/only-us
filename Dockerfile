@@ -22,7 +22,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-RUN install -d -o 10001 -g 10001 -m 700 /app/media
+RUN install -d -o 10001 -g 10001 -m 700 /app/media /app/push-egress
 COPY --from=backend /build/target/release/only-us /usr/local/bin/only-us
 COPY --from=frontend /build/dist /app/web
 ENV BIND_ADDR=0.0.0.0:3000 STATIC_DIR=/app/web MEDIA_DIR=/app/media

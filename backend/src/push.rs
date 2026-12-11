@@ -60,6 +60,20 @@ impl Push {
     }
 }
 
+pub async fn check_egress() -> Result<(), Box<dyn std::error::Error>> {
+    let push = Push::from_env()?.ok_or("Web Push is not configured")?;
+    let response = push
+        .client
+        .get("https://web.push.apple.com/")
+        .send()
+        .await?;
+    if response.status() != StatusCode::METHOD_NOT_ALLOWED {
+        return Err(format!("Unexpected Apple Web Push response: {}", response.status()).into());
+    }
+    println!("Apple Web Push gateway reached over TLS (HTTP 405 on the connectivity probe).");
+    Ok(())
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/push/settings", get(settings).put(update_settings))

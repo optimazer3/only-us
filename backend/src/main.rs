@@ -32,6 +32,7 @@ enum Command {
     SetupLink,
     GenerateVapid,
     PushProxy,
+    CheckPushEgress,
     Bootstrap {
         #[arg(long)]
         login: String,
@@ -82,11 +83,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     if matches!(cli.command, Some(Command::PushProxy)) {
         return push_proxy::run().await;
     }
+    if matches!(cli.command, Some(Command::CheckPushEgress)) {
+        return push::check_egress().await;
+    }
     dotenvy::dotenv().ok();
     let db = connect().await?;
 
     match cli.command.unwrap_or(Command::Serve) {
-        Command::GenerateVapid | Command::PushProxy => unreachable!(),
+        Command::GenerateVapid | Command::PushProxy | Command::CheckPushEgress => unreachable!(),
         Command::Migrate => println!("Миграции применены."),
         Command::SetupLink => {
             let origin = std::env::var("APP_ORIGIN").map_err(|_| "Укажите APP_ORIGIN в .env")?;
