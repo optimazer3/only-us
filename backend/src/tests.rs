@@ -454,7 +454,7 @@ async fn pair_content_persists_and_media_is_private(db: PgPool) {
     assert!(checked_wish["done_at"].is_string());
 
     let mut png = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgba8(16, 16)
+    image::DynamicImage::new_rgba8(1600, 800)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let mut multipart = b"--example\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
@@ -479,7 +479,7 @@ async fn pair_content_persists_and_media_is_private(db: PgPool) {
     let uploaded = json_body(upload).await;
     assert!(status.is_success(), "{status} {uploaded}");
     let id = uploaded["id"].as_str().unwrap();
-    let media = format!("/media/{id}/thumb");
+    let media = format!("/media/{id}/preview");
     assert_eq!(
         send(&app, "GET", &media, None, Some(&second))
             .await
@@ -497,6 +497,21 @@ async fn pair_content_persists_and_media_is_private(db: PgPool) {
     assert_eq!(photo.status(), StatusCode::OK);
     assert_eq!(photo.headers()["content-type"], "image/jpeg");
     assert_eq!(photo.headers()["cache-control"], "private, no-store");
+    let bytes = to_bytes(photo.into_body(), 2 * 1024 * 1024).await.unwrap();
+    let cover = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((cover.width(), cover.height()), (1280, 640));
+    let small = send(
+        &app,
+        "GET",
+        &format!("{media}?small=true"),
+        None,
+        Some(&second),
+    )
+    .await;
+    assert_eq!(small.status(), StatusCode::OK);
+    let bytes = to_bytes(small.into_body(), 1024 * 1024).await.unwrap();
+    let thumbnail = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((thumbnail.width(), thumbnail.height()), (320, 160));
     let path = format!("/memories/{}", memory["id"].as_str().unwrap());
     assert_eq!(
         send(&app, "PATCH", &path, Some(input), Some(&second))

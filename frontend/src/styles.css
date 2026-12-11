@@ -375,8 +375,8 @@ input:not([type='checkbox']), select {
 .memory-copy { padding: 17px; }
 .memory-copy h3 { margin: 5px 0; }
 .memory-copy p { white-space: pre-wrap; }
-.memory-cover { position: relative; display: block; width: 100%; padding: 0; }
-.memory-cover img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--surface2); }
+.memory-cover { position: relative; display: block; width: 100%; padding: 0; background: var(--surface2); }
+.memory-cover img { display: block; width: auto; height: auto; max-width: 100%; max-height: min(62svh, 510px); margin-inline: auto; object-fit: contain; }
 .memory-count { position: absolute; bottom: 10px; right: 12px; border-radius: 20px; padding: 4px 10px; background: #111311d9; color: #eee; font-size: 12px; }
 .sheet {
   --sheet-travel: 38px;
@@ -413,9 +413,22 @@ textarea {
 }
 .photo-grid { display: grid; gap: 6px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .photo-choice { position: relative; }
-.photo-choice img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+.photo-choice img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; background: var(--surface2); }
 .photo-choice .icon-btn { position: absolute; right: 0; top: 0; color: #fff; background: #111311bd; }
-.gallery-image { display: block; width: 100%; max-height: 70dvh; object-fit: contain; touch-action: pan-y; }
+.photo-viewport {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 100px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+.gallery-image { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.gallery-image[data-zoom-animation='true'] { transition: transform .18s var(--ease); }
+.photo-zoom { display: flex; justify-content: center; gap: 12px; margin-top: 6px; }
+.photo-zoom .icon-btn { border: 1px solid var(--line); background: var(--surface2); }
+.photo-zoom .icon-btn:disabled { opacity: .4; }
 .gallery-controls { margin-top: 13px; text-align: center; }
 
 @media (min-width: 650px) {
@@ -515,8 +528,8 @@ textarea {
 .network-status { margin: 0 0 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; color: var(--muted); font-size: 13px; }
 .settings-link { width: 100%; text-align: left; }
 .sheet.fullscreen { --sheet-travel: 16px; width: 100%; height: 100dvh; max-height: 100dvh; max-width: 100%; border: 0; border-radius: 0; padding-top: max(16px, env(safe-area-inset-top)); }
-.sheet.fullscreen .gallery-image { height: min(74dvh, 960px); max-height: none; }
-.sheet.fullscreen .avatar-preview { height: min(83dvh, calc(100dvh - 90px - env(safe-area-inset-bottom))); }
+.sheet.fullscreen[open] { display: flex; flex-direction: column; }
+.sheet.fullscreen > :not(.photo-viewport) { flex-shrink: 0; }
 .form fieldset { margin: 0; padding: 10px 12px; min-width: 0; border: 1px solid var(--line); border-radius: 12px; }
 .form label.check-label { display: flex; align-items: center; gap: 8px; min-height: 35px; }
 .form label.check-label input { width: 18px; height: 18px; flex: none; }

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { Link, useLocation } from 'react-router-dom';
 import { api, type Me } from './api';
 import { Failure, Pending, Sheet, field, localDate, photoUrl, submitForm } from './components';
+import { PhotoViewer } from './photo-viewer';
 
 type Memory = {
   id: string;
@@ -23,7 +24,7 @@ export function LatestMemory() {
   return item && <section>
     <h2 className="section-title">Последний момент</h2>
     <Link className="card memory-card text-link" to="/history">
-      {item.photos[0] && <span className="memory-cover"><img src={photoUrl(item.photos[0])} alt="" loading="lazy" /></span>}
+      {item.photos[0] && <span className="memory-cover"><img src={photoUrl(item.photos[0], 'card')} alt="" loading="lazy" /></span>}
       <div className="memory-copy">
         <time className="sub" dateTime={item.event_date}>{dateFormat.format(new Date(item.event_date))}</time>
         <h3>{item.title}</h3>
@@ -63,7 +64,7 @@ export function History({ me }: { me: Me }) {
     {entries.map(item => (
       <article className="card memory-card" key={item.id}>
         {item.photos[0] && <button className="memory-cover" type="button" onClick={() => setDetail(item)} aria-label={'Открыть фотографии: ' + item.title}>
-          <img src={photoUrl(item.photos[0])} alt="" loading="lazy" />
+          <img src={photoUrl(item.photos[0], 'card')} alt="" loading="lazy" />
           {item.photos.length > 1 && <span className="memory-count">{item.photos.length} фото</span>}
         </button>}
         <div className="memory-copy">
@@ -82,25 +83,16 @@ export function History({ me }: { me: Me }) {
 
 function Gallery({ item, close }: { item: Memory; close: () => void }) {
   const [index, setIndex] = useState(0);
-  const start = useRef<number | null>(null);
   const id = item.photos[index];
   const switchPhoto = (change: number) => setIndex(current => Math.min(item.photos.length - 1, Math.max(0, current + change)));
   return <Sheet title={item.title} close={close} fullscreen>
-    {id && <img className="gallery-image" draggable={false} src={photoUrl(id, false)} alt={`Фотография ${index + 1}`}
-      onPointerDown={event => { start.current = event.clientX; event.currentTarget.setPointerCapture(event.pointerId); }}
-      onPointerUp={event => {
-        if (start.current === null) return;
-        const distance = event.clientX - start.current;
-        if (Math.abs(distance) > 40) switchPhoto(distance > 0 ? -1 : 1);
-        start.current = null;
-      }}
-      onPointerCancel={() => { start.current = null; }} />}
+    {id && <PhotoViewer key={id} src={photoUrl(id, 'original')} alt={`Фотография ${index + 1}`} onSwipe={switchPhoto} />}
     {item.photos.length > 1 && <div className="row gallery-controls">
       <button type="button" className="icon-btn" disabled={index === 0} onClick={() => switchPhoto(-1)} aria-label="Предыдущая фотография">‹</button>
       <span className="sub grow" aria-live="polite">{index + 1} из {item.photos.length}</span>
       <button type="button" className="icon-btn" disabled={index === item.photos.length - 1} onClick={() => switchPhoto(1)} aria-label="Следующая фотография">›</button>
     </div>}
-    {id && <a className="tiny" href={photoUrl(id, false)} download={'only-us-' + (index + 1) + '.jpg'}>Скачать фото</a>}
+    {id && <a className="tiny" href={photoUrl(id, 'original')} download={'only-us-' + (index + 1) + '.jpg'}>Скачать фото</a>}
   </Sheet>;
 }
 

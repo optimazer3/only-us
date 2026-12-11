@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { PhotoViewer } from './photo-viewer';
 
 export function Brand({ children }: { children?: ReactNode }) {
   return (
@@ -50,13 +51,15 @@ export function Avatar({ name, partner = false, media }: { name: string; partner
     <button className={className} type="button" aria-label={partner ? 'Открыть фото партнёра' : 'Открыть своё фото'}
       onClick={() => setOpened(media)}><img src={photoUrl(media)} alt="" /></button>
     {opened === media && <Sheet title={name} close={() => setOpened(undefined)} fullscreen>
-      <img className="gallery-image avatar-preview" src={photoUrl(media, false)} alt={'Фото профиля: ' + name} />
+      <PhotoViewer key={media} src={photoUrl(media, 'original')} alt={'Фото профиля: ' + name} />
     </Sheet>}
   </>;
 }
 
-export function photoUrl(id: string, thumbnail = true) {
-  return '/api/v1/media/' + encodeURIComponent(id) + (thumbnail ? '/thumb' : '');
+export function photoUrl(id: string, variant: 'small' | 'card' | 'original' = 'small') {
+  const path = '/api/v1/media/' + encodeURIComponent(id);
+  if (variant === 'original') return path;
+  return path + (variant === 'card' ? '/preview' : '/preview?small=true');
 }
 
 export function Sheet({ title, children, close, fullscreen = false }: { title: string; children: ReactNode; close: () => void; fullscreen?: boolean }) {

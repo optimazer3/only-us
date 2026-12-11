@@ -25,6 +25,7 @@ const MAX_UPLOAD: usize = 15 * 1024 * 1024;
 pub struct MediaStore {
     root: Arc<PathBuf>,
     decode_slots: Arc<Semaphore>,
+    preview_slots: Arc<Semaphore>,
 }
 
 impl MediaStore {
@@ -35,6 +36,7 @@ impl MediaStore {
                     .map_or_else(|| PathBuf::from(".local/media"), PathBuf::from),
             ),
             decode_slots: Arc::new(Semaphore::new(1)),
+            preview_slots: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -51,6 +53,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/media/{id}", get(original).delete(delete_upload))
         .route("/media/{id}/thumb", get(thumbnail))
+        .route("/media/{id}/preview", get(preview))
         .route("/me/avatar", put(avatar))
         .route("/memories", get(memories).post(create_memory))
         .route(
@@ -112,8 +115,8 @@ fn encode_image(bytes: Vec<u8>, full_size: bool) -> ApiResult<Encoded> {
     if !full_size && (image.width() > 2048 || image.height() > 2048) {
         image = image.resize(2048, 2048, image::imageops::FilterType::Lanczos3);
     }
+    let thumb = image.thumbnail(400, 400).into_rgb8();
     let image = image.into_rgb8();
-    let thumb = image::imageops::thumbnail(&image, 400, 400);
     let mut encoded = Encoded {
         width: image.width(),
         height: image.height(),
@@ -260,6 +263,14 @@ async fn photo(
     id: Uuid,
     file: &str,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
+    let directory = visible_directory(&state, &auth, id).await?;
+    let bytes = fs::read(directory.join(file))
+        .await
+        .map_err(photo_read_error)?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
+}
+
+async fn visible_directory(state: &AppState, auth: &Auth, id: Uuid) -> ApiResult<PathBuf> {
     let visible: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.purge_at IS NULL
          AND (m.owner_id=$3 OR EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id)
@@ -268,15 +279,84 @@ async fn photo(
     if !visible {
         return Err(ApiError::not_found());
     }
-    let bytes = fs::read(state.media.directory(id).join(file))
+    Ok(state.media.directory(id))
+}
+
+fn photo_read_error(error: std::io::Error) -> ApiError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        ApiError::not_found()
+    } else {
+        ApiError::internal()
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewOptions {
+    #[serde(default)]
+    small: bool,
+}
+
+async fn preview(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+    Query(options): Query<PreviewOptions>,
+) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
+    let directory = visible_directory(&state, &auth, id).await?;
+    let (filename, edge) = if options.small {
+        ("preview-small.jpg", 320)
+    } else {
+        ("preview-card.jpg", 1280)
+    };
+    let cached = directory.join(filename);
+    if let Ok(bytes) = fs::read(&cached).await {
+        return Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes));
+    }
+
+    let permit = state
+        .media
+        .preview_slots
+        .clone()
+        .acquire_owned()
         .await
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                ApiError::not_found()
-            } else {
-                ApiError::internal()
-            }
-        })?;
+        .map_err(|_| ApiError::internal())?;
+    // Another request may have prepared this preview while this request waited.
+    visible_directory(&state, &auth, id).await?;
+    if let Ok(bytes) = fs::read(&cached).await {
+        return Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes));
+    }
+    let source = fs::read(directory.join("image.jpg"))
+        .await
+        .map_err(photo_read_error)?;
+    let (bytes, generated, _permit) = tokio::task::spawn_blocking(move || {
+        let image = image::load_from_memory_with_format(&source, ImageFormat::Jpeg)
+            .map_err(|_| ApiError::internal())?;
+        if image.width().max(image.height()) <= edge {
+            return Ok::<_, ApiError>((source, false, permit));
+        }
+        let resized = image
+            .resize(edge, edge, image::imageops::FilterType::Lanczos3)
+            .into_rgb8();
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 88)
+            .encode_image(&resized)
+            .map_err(|_| ApiError::internal())?;
+        Ok((bytes, true, permit))
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+
+    if generated {
+        let pending = directory.join(format!(".preview-{}.tmp", Uuid::new_v4()));
+        let stored = async {
+            fs::write(&pending, &bytes).await?;
+            fs::rename(&pending, &cached).await
+        }
+        .await;
+        if stored.is_err() {
+            let _ = fs::remove_file(&pending).await;
+        }
+    }
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
 
