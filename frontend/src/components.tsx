@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type FormEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 export function Brand({ children }: { children?: ReactNode }) {
@@ -42,10 +42,17 @@ export function Failure({ error, retry }: { error: Error; retry?: () => unknown 
 }
 
 export function Avatar({ name, partner = false, media }: { name: string; partner?: boolean; media?: string | null }) {
+  const [opened, setOpened] = useState<string>();
   const initial = Array.from(name)[0]?.toLocaleUpperCase('ru');
-  return <span className={partner ? 'avatar partner' : 'avatar'} aria-hidden="true">
-    {media ? <img src={photoUrl(media)} alt="" /> : initial}
-  </span>;
+  const className = partner ? 'avatar partner' : 'avatar';
+  if (!media) return <span className={className} aria-hidden="true">{initial}</span>;
+  return <>
+    <button className={className} type="button" aria-label={partner ? 'Открыть фото партнёра' : 'Открыть своё фото'}
+      onClick={() => setOpened(media)}><img src={photoUrl(media)} alt="" /></button>
+    {opened === media && <Sheet title={name} close={() => setOpened(undefined)} fullscreen>
+      <img className="gallery-image avatar-preview" src={photoUrl(media, false)} alt={'Фото профиля: ' + name} />
+    </Sheet>}
+  </>;
 }
 
 export function photoUrl(id: string, thumbnail = true) {
@@ -97,19 +104,10 @@ export function localDate(date = new Date(), timeZone?: string) {
 }
 
 export function Consent() {
-  const id = useId();
-  return (
-    <div className="consent">
-      <p className="sub" id={id}>
-        Участники пары видят присутствие друг друга внутри Only Us. Личные данные хранятся на сервере,
-        к ним может получить доступ его администратор.
-      </p>
-      <label className="checkbox">
-        <input type="checkbox" name="consent" required aria-describedby={id} />
-        Я понимаю и согласен(на)
-      </label>
-    </div>
-  );
+  return <label className="checkbox">
+    <input type="checkbox" name="consent" required />
+    Я согласен(на), что партнёр видит, когда я в Only Us.
+  </label>;
 }
 
 export function submitForm(handler: (data: FormData) => void) {

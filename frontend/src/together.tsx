@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { api, type Me } from './api';
 import { Failure, Heading, Pending, Sheet, field, submitForm } from './components';
@@ -10,7 +11,7 @@ import { TouchCard } from './touch';
 type Signal = 'hug' | 'miss';
 type Mood = { mine: boolean; mood: string; note: string };
 type Question = { local_date: string; prompt: string; mine: string | null; other: string | null; locked: boolean };
-type Ritual = { local_date: string; mine: string | null; result: 'match' | 'different' | null };
+type Ritual = { local_date: string; mine: string | null; mine_text: string | null; other_text: string | null; result: 'match' | 'different' | null };
 type Letter = { id: string; mine: boolean; body: string | null; created_at: string; sent_at: string | null; opened_at: string | null };
 const moods = { happy: 'Радостно', calm: 'Спокойно', miss: 'Скучаю', tired: 'Усталость', sad: 'Грустно', support: 'Нужна поддержка' };
 const choices = { film: 'Посмотреть фильм', call: 'Созвониться', photo: 'Обменяться фото', talk: 'Просто поболтать' };
@@ -19,10 +20,22 @@ const questionKey = ['question'];
 const moodKey = ['moods'];
 const letterKey = ['letters'];
 
+function refreshLetters(client: QueryClient) {
+  void client.invalidateQueries({ queryKey: letterKey });
+  void client.invalidateQueries({ queryKey: ['notifications'] });
+}
+
 export function SignalActions({ me, quick = false, compact = false }: { me: Me; quick?: boolean; compact?: boolean }) {
   const client = useQueryClient();
   const keys = useRef<Partial<Record<Signal, string>>>({});
   const [sent, setSent] = useState<{ kind: Signal; token: number }>();
+  useEffect(() => {
+    if (!sent) return;
+    const timer = setTimeout(() => setSent(undefined), 3200);
+    return () => clearTimeout(timer);
+  }, [sent]);
+  const [quickAction, setQuickAction] = useState<'letter' | 'mood'>();
+  const closeQuickAction = () => setQuickAction(undefined);
   const send = useMutation({
     mutationFn: (kind: Signal) => api('/signals', {
       method: 'POST', csrf: me.csrf_token, body: { kind }, requestKey: (keys.current[kind] ??= crypto.randomUUID()),
@@ -44,14 +57,16 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
         <Icon name="moon" /><strong>Скучаю</strong><span>Дать знать, что думаешь</span>
       </button>
       {quick && <>
-        <Link className="tile text-link" to="/together?compose=1"><Icon name="letter" /><strong>Послание</strong></Link>
-        <Link className="tile text-link" to="/together#mood"><Icon name="smile" /><strong>Настроение</strong></Link>
+        <button className="tile" type="button" onClick={() => setQuickAction('letter')}><Icon name="letter" /><strong>Послание</strong></button>
+        <button className="tile" type="button" onClick={() => setQuickAction('mood')}><Icon name="smile" /><strong>Настроение</strong></button>
       </>}
     </div>}
-    {sent && <div className="signal-feedback" key={sent.token} role="status">
-      <div className="signal-pulse" aria-hidden="true"><Icon name={sent.kind === 'hug' ? 'heart' : 'moon'} /></div>
-      {sent.kind === 'hug' ? 'Объятие отправлено' : 'Сигнал отправлен'}
-    </div>}
+    {quickAction === 'letter' && <LetterEditor me={me} close={closeQuickAction} />}
+    {quickAction === 'mood' && <MoodEditor me={me} close={closeQuickAction} />}
+    {sent && createPortal(<div className="signal-feedback" data-signal={sent.kind} role="status">
+      <div className="signal-emblem" aria-hidden="true"><Icon name={sent.kind === 'hug' ? 'heart' : 'moon'} /></div>
+      <strong>{sent.kind === 'hug' ? 'Объятие отправлено' : 'Сигнал «Скучаю» отправлен'}</strong>
+    </div>, document.body, sent.token)}
     {send.error && (compact ? <span className="sub hero-signal-error" role="status">Не отправлено</span> : <Failure error={send.error} />)}
   </section>;
 }
@@ -98,18 +113,41 @@ export function QuestionCard({ me }: { me: Me }) {
   </section>;
 }
 
-function MoodCard({ me }: { me: Me }) {
+function useMoods() {
+  return useQuery({ queryKey: moodKey, queryFn: ({ signal }) => api<Mood[]>('/moods/current', { signal }), refetchInterval: 60_000 });
+}
+
+function MoodEditor({ me, close }: { me: Me; close: () => void }) {
   const client = useQueryClient();
-  const [editing, setEditing] = useState(false);
-  const query = useQuery({ queryKey: moodKey, queryFn: ({ signal }) => api<Mood[]>('/moods/current', { signal }), refetchInterval: 60_000 });
+  const query = useMoods();
   const mine = query.data?.find(mood => mood.mine);
   const save = useMutation({
     mutationFn: (data: FormData | null) => api('/moods/current', {
       method: data ? 'PUT' : 'DELETE', csrf: me.csrf_token,
       body: data ? { mood: field(data, 'mood'), note: field(data, 'note') } : undefined,
     }),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: moodKey }); setEditing(false); },
+    onSuccess: () => { void client.invalidateQueries({ queryKey: moodKey }); close(); },
   });
+  return <Sheet title="Как ты сейчас?" close={close}>
+    {query.isPending && <Pending />}
+    {query.error && <Failure error={query.error} retry={query.refetch} />}
+    {query.data && <form className="form" onSubmit={submitForm(data => save.mutate(data))}>
+      <label>Настроение<select name="mood" defaultValue={mine?.mood}>
+        {Object.entries(moods).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+      </select></label>
+      <label>Заметка<textarea name="note" maxLength={400} defaultValue={mine?.note} /></label>
+      <p className="sub">Партнёр увидит это настроение в течение 24 часов.</p>
+      {save.error && <Failure error={save.error} />}
+      <button className="primary" disabled={save.isPending}>Поделиться</button>
+      {mine && <button className="secondary" type="button" disabled={save.isPending} onClick={() => save.mutate(null)}>Убрать настроение</button>}
+    </form>}
+  </Sheet>;
+}
+
+function MoodCard({ me }: { me: Me }) {
+  const [editing, setEditing] = useState(false);
+  const query = useMoods();
+  const mine = query.data?.find(mood => mood.mine);
   return <section className="card" id="mood">
     <div className="row"><Icon name="smile" /><h3>Настроение</h3></div>
     {query.isPending && <Pending />}
@@ -120,18 +158,7 @@ function MoodCard({ me }: { me: Me }) {
       {mood.note && <p className="sub">{mood.note}</p>}
     </div>)}
     <button className="secondary" type="button" onClick={() => setEditing(true)}>{mine ? 'Изменить настроение' : 'Поделиться настроением'}</button>
-    {editing && <Sheet title="Как ты сейчас?" close={() => setEditing(false)}>
-      <form className="form" onSubmit={submitForm(data => save.mutate(data))}>
-        <label>Настроение<select name="mood" defaultValue={mine?.mood}>
-          {Object.entries(moods).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-        </select></label>
-        <label>Заметка<textarea name="note" maxLength={400} defaultValue={mine?.note} /></label>
-        <p className="sub">Партнёр увидит это настроение в течение 24 часов.</p>
-        {save.error && <Failure error={save.error} />}
-        <button className="primary" disabled={save.isPending}>Поделиться</button>
-        {mine && <button className="secondary" type="button" disabled={save.isPending} onClick={() => save.mutate(null)}>Убрать настроение</button>}
-      </form>
-    </Sheet>}
+    {editing && <MoodEditor me={me} close={() => setEditing(false)} />}
   </section>;
 }
 
@@ -142,8 +169,8 @@ function RitualCard({ me }: { me: Me }) {
     queryKey, queryFn: ({ signal }) => api<Ritual>('/rituals/today', { signal }), refetchInterval: 60_000,
   });
   const save = useMutation({
-    mutationFn: (choice: string | null) => api('/rituals/today/choice', {
-      method: choice ? 'PUT' : 'DELETE', csrf: me.csrf_token, body: { choice, local_date: query.data?.local_date },
+    mutationFn: (choice: { choice: string; custom_text?: string } | null) => api('/rituals/today/choice', {
+      method: choice ? 'PUT' : 'DELETE', csrf: me.csrf_token, body: { ...choice, local_date: query.data?.local_date },
     }),
     onSettled: () => client.invalidateQueries({ queryKey }),
   });
@@ -155,7 +182,14 @@ function RitualCard({ me }: { me: Me }) {
     {ritual && <>
       <div className="ritual-options">{Object.entries(choices).map(([id, label]) =>
         <button className="secondary" type="button" key={id} aria-pressed={ritual.mine === id}
-          disabled={!!ritual.result || save.isPending} onClick={() => save.mutate(id)}>{label}</button>)}</div>
+          disabled={!!ritual.result || save.isPending} onClick={() => save.mutate({ choice: id })}>{label}</button>)}</div>
+      {!ritual.result && <form className="form ritual-custom" key={ritual.mine_text ?? ''} onSubmit={submitForm(data =>
+        save.mutate({ choice: 'custom', custom_text: field(data, 'custom').trim() }))}>
+        <label>Своё пожелание<input name="custom" defaultValue={ritual.mine_text ?? ''} maxLength={150} required /></label>
+        <button className="secondary" disabled={save.isPending}>Предложить</button>
+      </form>}
+      {ritual.result && ritual.mine_text && <div className="answer"><small>Твоё пожелание</small><p>{ritual.mine_text}</p></div>}
+      {ritual.other_text && <div className="answer"><small>Пожелание партнёра</small><p>{ritual.other_text}</p></div>}
       {ritual.result ? <p role="status">{ritual.result === 'match' ? 'Вы выбрали одно и то же.' : 'Сегодня вы выбрали разное.'}</p>
         : ritual.mine ? <><p className="sub">Ждём, когда партнёр выберет.</p>
           <button type="button" className="tiny" disabled={save.isPending} onClick={() => save.mutate(null)}>Убрать выбор</button></>
@@ -179,17 +213,13 @@ function Letters({ me }: { me: Me }) {
     queryKey: [...letterKey, active], queryFn: ({ signal }) => api<Letter>('/letters/' + encodeURIComponent(active!), { signal }),
     enabled: Boolean(active),
   });
-  const invalidate = () => {
-    void client.invalidateQueries({ queryKey: letterKey });
-    void client.invalidateQueries({ queryKey: ['notifications'] });
-  };
   const open = useMutation({
     mutationFn: (id: string) => api<Letter>('/letters/' + id + '/open', { method: 'POST', csrf: me.csrf_token }),
-    onSuccess: (letter) => { client.setQueryData([...letterKey, letter.id], letter); invalidate(); },
+    onSuccess: (letter) => { client.setQueryData([...letterKey, letter.id], letter); refreshLetters(client); },
   });
   const remove = useMutation({
     mutationFn: (id: string) => api('/letters/' + id, { method: 'DELETE', csrf: me.csrf_token }),
-    onSuccess: () => { invalidate(); close(); },
+    onSuccess: () => { refreshLetters(client); close(); },
   });
   return <section className="card letters" id="letters">
     <div className="row"><Icon name="letter" /><h3 className="grow">Послания</h3>
@@ -206,7 +236,7 @@ function Letters({ me }: { me: Me }) {
         <span className="sub block">{shortTime.format(new Date(letter.sent_at ?? letter.created_at))}</span>
       </span><Icon name="chevron" />
     </button>)}
-    {editing ? <LetterEditor me={me} draft={detail.data ?? query.data?.find(letter => letter.id === active)} done={() => { invalidate(); close(); }} close={close} />
+    {editing ? <LetterEditor me={me} draft={detail.data ?? query.data?.find(letter => letter.id === active)} close={close} />
       : active && <Sheet title="Послание" close={close}>
         {detail.isPending && <Pending />}
         {detail.error && <Failure error={detail.error} retry={detail.refetch} />}
@@ -223,8 +253,10 @@ function Letters({ me }: { me: Me }) {
   </section>;
 }
 
-function LetterEditor({ me, draft, done, close }: { me: Me; draft?: Letter; done: () => void; close: () => void }) {
+function LetterEditor({ me, draft, close }: { me: Me; draft?: Letter; close: () => void }) {
+  const client = useQueryClient();
   const key = useRef(crypto.randomUUID());
+  const done = () => { refreshLetters(client); close(); };
   const save = useMutation({
     mutationFn: async ({ body, send }: { body: string; send: boolean }) => {
       const row = await api<Letter>(draft ? '/letters/' + draft.id : '/letters', {

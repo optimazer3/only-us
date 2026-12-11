@@ -14,16 +14,12 @@ export function Profile({ me }: { me: Me }) {
   const client = useQueryClient();
   const couple = useQuery(coupleQuery);
   const sessions = useQuery(sessionsQuery);
-  const usage = useQuery({
-    queryKey: ['media-usage'],
-    queryFn: ({ signal }) => api<{ used_bytes: number; quota_bytes: number }>('/media/usage', { signal }),
-  });
   const avatar = useMutation({
     mutationFn: async (file: File | null) => {
-      const mediaId = file ? (await uploadPhoto(file, me.csrf_token)).id : null;
+      const mediaId = file ? (await uploadPhoto(file, me.csrf_token, true)).id : null;
       return api('/me/avatar', { method: 'PUT', csrf: me.csrf_token, body: { media_id: mediaId } });
     },
-    onSuccess: () => { void client.invalidateQueries(meQuery); void client.invalidateQueries({ queryKey: ['media-usage'] }); },
+    onSuccess: () => client.invalidateQueries(meQuery),
   });
   const change = useMutation({
     mutationFn: (body: { display_name: string } | { theme: Theme }) =>
@@ -86,7 +82,6 @@ export function Profile({ me }: { me: Me }) {
         <p className="sub">На iPhone открой сайт в Safari, нажми «Поделиться» и «На экран “Домой”». Включи открытие как веб-приложения и нажми «Добавить».</p>
         <p className="sub">В других браузерах используй команду установки приложения в меню.</p>
       </details>
-      {usage.data && <p className="sub listrow">Фото занимают {Math.ceil(usage.data.used_bytes / 1048576)} МБ из {Math.round(usage.data.quota_bytes / 1073741824)} ГБ</p>}
       <h2 className="section-title">Сессии</h2>
       {sessions.isPending && <Pending />}
       {sessions.error && <Failure error={sessions.error} retry={sessions.refetch} />}

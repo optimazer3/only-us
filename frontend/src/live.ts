@@ -7,7 +7,7 @@ const keys: Record<string, string[]> = {
   'session.updated': ['me', 'sessions'],
   'meeting.updated': ['events', 'meeting'],
   'wish.updated': ['wishes'],
-  'memory.updated': ['memories', 'media-usage'],
+  'memory.updated': ['memories'],
   'presence.changed': ['presence'],
   'signal.created': ['notifications'],
   'touch.updated': ['touch', 'notifications'],

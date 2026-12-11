@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
 };
@@ -19,7 +19,6 @@ pub fn routes() -> Router<AppState> {
         .route("/signals", get(signals).post(signal))
         .route("/touch", get(touch))
         .route("/touch/tap", post(tap))
-        .route("/touch/cancel", post(cancel))
         .route(
             "/moods/current",
             get(moods).put(save_mood).delete(clear_mood),
@@ -130,7 +129,8 @@ pub struct Touch {
 async fn active_round(db: &mut PgConnection, couple: Uuid) -> ApiResult<Option<Round>> {
     Ok(sqlx::query_as(
         "SELECT r.id,r.status,r.initiator_id,i.slot AS initiator_slot,p.slot AS responder_slot,
-         r.initiated_at,r.matched_at,r.expires_at,r.version
+         r.initiated_at,r.matched_at,
+         CASE WHEN r.status='waiting' THEN r.initiated_at+interval '6 hours' ELSE r.expires_at END AS expires_at,r.version
          FROM touch_rounds r JOIN couple_members i ON i.couple_id=r.couple_id AND i.user_id=r.initiator_id
          LEFT JOIN couple_members p ON p.couple_id=r.couple_id AND p.user_id=r.responder_id
          WHERE r.couple_id=$1 AND r.status IN ('waiting','connected')"
@@ -162,9 +162,15 @@ async fn touch(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Touc
     Ok(Json(touch_snapshot(&state.db, &auth).await?))
 }
 
+#[derive(Deserialize)]
+struct TapTarget {
+    round_id: Option<Uuid>,
+}
+
 async fn tap(
     State(state): State<AppState>,
     Mutation(auth): Mutation,
+    Query(target): Query<TapTarget>,
     headers: HeaderMap,
 ) -> ApiResult<Json<Touch>> {
     let key = request_key(&headers)?;
@@ -182,26 +188,44 @@ async fn tap(
         != 0;
     let mut changed = None;
     if fresh {
-        sqlx::query("UPDATE touch_rounds SET status='expired',version=version+1 WHERE couple_id=$1 AND status='connected' AND expires_at<=clock_timestamp()")
-            .bind(auth.couple_id).execute(&mut *tx).await?;
+        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE touch_rounds SET status='expired',version=version+1
+            WHERE couple_id=$1 AND ((status='connected' AND expires_at<=$2)
+            OR (status='waiting' AND initiated_at+interval '6 hours'<=$2))",
+        )
+        .bind(auth.couple_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
         match active_round(&mut tx, auth.couple_id).await? {
-            None => {
+            None if target.round_id.is_none() => {
                 let id = Uuid::new_v4();
                 sqlx::query("INSERT INTO touch_rounds(id,couple_id,initiator_id,status) VALUES($1,$2,$3,'waiting')")
                     .bind(id).bind(auth.couple_id).bind(auth.user_id).execute(&mut *tx).await?;
                 pair_event(&mut tx, &auth, recipient, "touch_wait", id).await?;
                 changed = Some((id, 1));
             }
-            Some(round) if round.status == "waiting" && round.initiator_id != auth.user_id => {
+            Some(round)
+                if round.status == "waiting"
+                    && round.initiator_id != auth.user_id
+                    && target.round_id.is_none_or(|id| id == round.id) =>
+            {
                 sqlx::query(
-                    "WITH stamp AS (SELECT clock_timestamp() AS now)
-                     UPDATE touch_rounds SET responder_id=$2,status='connected',matched_at=stamp.now,
-                       expires_at=stamp.now + interval '6 hours',version=version+1 FROM stamp WHERE id=$1"
-                ).bind(round.id).bind(auth.user_id).execute(&mut *tx).await?;
+                    "UPDATE touch_rounds SET responder_id=$2,status='connected',matched_at=$3,
+                     expires_at=$3 + interval '6 hours',version=version+1 WHERE id=$1",
+                )
+                .bind(round.id)
+                .bind(auth.user_id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
                 pair_event(&mut tx, &auth, recipient, "touch_match", round.id).await?;
                 changed = Some((round.id, round.version + 1));
             }
-            Some(_) => {}
+            _ => {}
         }
     }
     tx.commit().await?;
@@ -209,39 +233,6 @@ async fn tap(
         state
             .realtime
             .change(auth.couple_id, "touch.updated", Some(id), Some(version));
-    }
-    Ok(Json(touch_snapshot(&state.db, &auth).await?))
-}
-
-#[derive(Deserialize)]
-struct Cancel {
-    round_id: Uuid,
-}
-
-async fn cancel(
-    State(state): State<AppState>,
-    Mutation(auth): Mutation,
-    ApiJson(input): ApiJson<Cancel>,
-) -> ApiResult<Json<Touch>> {
-    let mut tx = state.db.begin().await?;
-    pair_lock(&mut tx, auth.couple_id).await?;
-    let version: Option<i32> = sqlx::query_scalar(
-        "UPDATE touch_rounds SET status='cancelled',version=version+1
-         WHERE id=$1 AND couple_id=$2 AND initiator_id=$3 AND status='waiting' RETURNING version",
-    )
-    .bind(input.round_id)
-    .bind(auth.couple_id)
-    .bind(auth.user_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    if let Some(version) = version {
-        state.realtime.change(
-            auth.couple_id,
-            "touch.updated",
-            Some(input.round_id),
-            Some(version),
-        );
     }
     Ok(Json(touch_snapshot(&state.db, &auth).await?))
 }
@@ -434,14 +425,16 @@ async fn erase_answer(
 struct Ritual {
     local_date: NaiveDate,
     mine: Option<String>,
+    mine_text: Option<String>,
+    other_text: Option<String>,
     result: Option<&'static str>,
 }
 
 async fn ritual(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Ritual>> {
     let mut db = state.db.acquire().await?;
     let date = today(&mut db, auth.couple_id).await?;
-    let choices: Vec<(bool, String)> = sqlx::query_as(
-        "SELECT user_id=$3,choice FROM ritual_choices WHERE couple_id=$1 AND local_date=$2",
+    let choices: Vec<(bool, String, Option<String>)> = sqlx::query_as(
+        "SELECT user_id=$3,choice,custom_text FROM ritual_choices WHERE couple_id=$1 AND local_date=$2",
     )
     .bind(auth.couple_id)
     .bind(date)
@@ -449,13 +442,32 @@ async fn ritual(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Rit
     .fetch_all(&mut *db)
     .await?;
     let result = match choices.as_slice() {
-        [a, b] if a.1 == b.1 => Some("match"),
+        [a, b]
+            if a.1 == b.1
+                && a.2.as_deref().map(str::to_lowercase)
+                    == b.2.as_deref().map(str::to_lowercase) =>
+        {
+            Some("match")
+        }
         [_, _] => Some("different"),
         _ => None,
     };
+    let mut mine = None;
+    let mut mine_text = None;
+    let mut other_text = None;
+    for (own, choice, custom_text) in choices {
+        if own {
+            mine = Some(choice);
+            mine_text = custom_text;
+        } else if result.is_some() {
+            other_text = custom_text;
+        }
+    }
     Ok(Json(Ritual {
         local_date: date,
-        mine: choices.into_iter().find(|row| row.0).map(|row| row.1),
+        mine,
+        mine_text,
+        other_text,
         result,
     }))
 }
@@ -463,6 +475,7 @@ async fn ritual(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Rit
 #[derive(Deserialize)]
 struct Choice {
     choice: String,
+    custom_text: Option<String>,
     local_date: NaiveDate,
 }
 
@@ -471,10 +484,22 @@ async fn choose_ritual(
     Mutation(auth): Mutation,
     ApiJson(input): ApiJson<Choice>,
 ) -> ApiResult<StatusCode> {
-    if !matches!(input.choice.as_str(), "film" | "call" | "photo" | "talk") {
-        return Err(ApiError::invalid("Выберите ритуал"));
-    }
-    save_ritual(state, auth, input.local_date, Some(input.choice)).await
+    let custom_text = match input.choice.as_str() {
+        "custom" => Some(text(
+            input.custom_text.as_deref().unwrap_or_default(),
+            150,
+            true,
+        )?),
+        "film" | "call" | "photo" | "talk" if input.custom_text.is_none() => None,
+        _ => return Err(ApiError::invalid("Выберите ритуал")),
+    };
+    save_ritual(
+        state,
+        auth,
+        input.local_date,
+        Some((input.choice, custom_text)),
+    )
+    .await
 }
 
 async fn erase_choice(
@@ -489,7 +514,7 @@ async fn save_ritual(
     state: AppState,
     auth: Auth,
     date: NaiveDate,
-    choice: Option<String>,
+    choice: Option<(String, Option<String>)>,
 ) -> ApiResult<StatusCode> {
     let mut tx = state.db.begin().await?;
     pair_lock(&mut tx, auth.couple_id).await?;
@@ -506,15 +531,16 @@ async fn save_ritual(
     if choices.len() == 2 {
         return Err(ApiError::conflict("Ваши варианты уже выбраны"));
     }
-    if let Some(choice) = choice {
+    if let Some((choice, custom_text)) = choice {
         sqlx::query(
-            "INSERT INTO ritual_choices(couple_id,local_date,user_id,choice) VALUES($1,$2,$3,$4)
-            ON CONFLICT (couple_id,local_date,user_id) DO UPDATE SET choice=EXCLUDED.choice",
+            "INSERT INTO ritual_choices(couple_id,local_date,user_id,choice,custom_text) VALUES($1,$2,$3,$4,$5)
+            ON CONFLICT (couple_id,local_date,user_id) DO UPDATE SET choice=EXCLUDED.choice,custom_text=EXCLUDED.custom_text",
         )
         .bind(auth.couple_id)
         .bind(date)
         .bind(auth.user_id)
         .bind(choice)
+        .bind(custom_text)
         .execute(&mut *tx)
         .await?;
         if let Some(other) = choices.first().copied().filter(|id| *id != auth.user_id) {

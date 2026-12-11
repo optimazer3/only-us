@@ -14,14 +14,14 @@
 | POST /media | Один файл в multipart поле `photo`; лимит 15 МиБ и 25 Мп |
 | GET /media/{id}, /media/{id}/thumb | Закрытые оригинал и превью, JPEG без EXIF. Общий доступ появляется при прикреплении |
 | DELETE /media/{id} | Удаление своей ещё не прикреплённой загрузки |
-| GET /media/usage, PUT /me/avatar | Квота пары и изменение аватара |
+| PUT /me/avatar | Изменение аватара. Загрузка через POST /media?full_size=true сохраняет разрешение изображения |
 | GET, POST /memories | До 20 моментов за страницу по дате события. Курсор `before` — id последнего момента |
 | GET, PATCH, DELETE /memories/{id} | Детали, собственные правки и удаление с версией. До шести фото |
 | GET, POST /signals | История и отправка `hug` или `miss` |
-| GET /touch, POST /touch/tap, POST /touch/cancel | Текущий раунд, касание и отмена ожидания инициатором по `round_id` |
+| GET /touch, POST /touch/tap | Текущий раунд и касание. Ожидание длится до шести часов. Ответ передаёт `round_id` в строке запроса |
 | GET, PUT, DELETE /moods/current | Показ, публикация или удаление своего настроения. Через сутки настроение скрывается |
 | GET /questions/today, PUT/DELETE /questions/today/answer | Вопрос и свой ответ для даты пары. Текст партнёра доступен после двух ответов и пока сохранён свой ответ |
-| GET /rituals/today, PUT/DELETE /rituals/today/choice | Выбор для даты пары. Чужой выбор закрыт, после двух решений возвращается совпадение |
+| GET /rituals/today, PUT/DELETE /rituals/today/choice | Готовый вариант или `choice: "custom"` с `custom_text` до 150 символов. Свой текст виден сразу, текст партнёра открывается после обоих выборов |
 | GET, POST /letters, GET/PATCH/DELETE /letters/{id} | Метаданные посланий и собственные черновики. Письмо открывает получатель |
 | POST /letters/{id}/send, POST /letters/{id}/open | Отправка своего черновика и раскрытие полученного послания |
 | GET /notifications, POST /notifications/read | Лента с фильтрами `all/new/incoming`, курсор `before`, отметки для своего аккаунта |

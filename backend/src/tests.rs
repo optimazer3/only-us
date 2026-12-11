@@ -538,6 +538,40 @@ async fn touch_expires_and_private_answers_stay_sealed(db: PgPool) {
     let waiting = checked(&app, "POST", "/touch/tap", None, &second).await;
     assert_eq!(waiting["initiator_slot"], 2);
     assert_ne!(waiting["round_id"], connected["round_id"]);
+    let initiated_at =
+        chrono::DateTime::parse_from_rfc3339(waiting["initiated_at"].as_str().unwrap()).unwrap();
+    let deadline =
+        chrono::DateTime::parse_from_rfc3339(waiting["expires_at"].as_str().unwrap()).unwrap();
+    assert_eq!(deadline - initiated_at, chrono::Duration::hours(6));
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/touch/cancel",
+            Some(json!({"round_id":waiting["round_id"]})),
+            Some(&second)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query(
+        "UPDATE touch_rounds SET initiated_at=now()-interval '7 hours' WHERE status='waiting'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let reply = format!(
+        "/touch/tap?round_id={}",
+        waiting["round_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        checked(&app, "POST", &reply, None, &first).await["state"],
+        "idle"
+    );
+    let next = checked(&app, "POST", "/touch/tap", None, &first).await;
+    assert_eq!(next["state"], "waiting");
+    assert_ne!(next["round_id"], waiting["round_id"]);
 
     let question = checked(&app, "GET", "/questions/today", None, &first).await;
     let date = question["local_date"].clone();
@@ -596,14 +630,30 @@ async fn touch_expires_and_private_answers_stay_sealed(db: PgPool) {
         &app,
         "PUT",
         "/rituals/today/choice",
-        Some(json!({"local_date":date,"choice":"film"})),
+        Some(json!({"local_date":date,"choice":"custom","custom_text":"  Прогуляться у моря  "})),
+        &first,
+    )
+    .await;
+    let sealed = checked(&app, "GET", "/rituals/today", None, &second).await;
+    assert!(sealed["other_text"].is_null());
+    assert!(
+        !checked(&app, "GET", "/me/export", None, &second)
+            .await
+            .to_string()
+            .contains("Прогуляться у моря")
+    );
+    checked(
+        &app,
+        "PUT",
+        "/rituals/today/choice",
+        Some(json!({"local_date":date,"choice":"custom","custom_text":"прогуляться у моря"})),
         &second,
     )
     .await;
-    assert_eq!(
-        checked(&app, "GET", "/rituals/today", None, &first).await["result"],
-        "match"
-    );
+    let revealed = checked(&app, "GET", "/rituals/today", None, &first).await;
+    assert_eq!(revealed["result"], "match");
+    assert_eq!(revealed["mine_text"], "Прогуляться у моря");
+    assert_eq!(revealed["other_text"], "прогуляться у моря");
     let inbox = checked(&app, "GET", "/notifications?filter=incoming", None, &second).await;
     assert!(
         inbox["items"]

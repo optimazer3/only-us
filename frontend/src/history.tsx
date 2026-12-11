@@ -32,10 +32,10 @@ export function LatestMemory() {
   </section>;
 }
 
-export async function uploadPhoto(file: File, csrf: string) {
+export async function uploadPhoto(file: File, csrf: string, fullSize = false) {
   const body = new FormData();
   body.append('photo', file);
-  return api<{ id: string }>('/media', { method: 'POST', csrf, body });
+  return api<{ id: string }>(fullSize ? '/media?full_size=true' : '/media', { method: 'POST', csrf, body });
 }
 
 export function History({ me }: { me: Me }) {
@@ -134,7 +134,7 @@ function MemoryEditor({ me, entry, suggested, close }: { me: Me; entry: Memory |
         body: { title: field(data, 'title'), body: field(data, 'body'), event_date: field(data, 'date'), photos, version: entry?.version },
       });
     },
-    onSuccess: () => { void client.invalidateQueries({ queryKey: ['memories'] }); void client.invalidateQueries({ queryKey: ['media-usage'] }); close(); },
+    onSuccess: () => { void client.invalidateQueries({ queryKey: ['memories'] }); close(); },
     onError: () => { void client.invalidateQueries({ queryKey: ['memories'] }); },
   });
   return <Sheet title={entry ? 'Изменить момент' : 'Новый момент'} close={close}>

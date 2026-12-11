@@ -308,7 +308,8 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
         SELECT q.notice_id,q.device_id,q.attempts,q.deadline,d.endpoint,d.p256dh,d.auth_key,n.kind,n.entity_id,m.lead_minutes,
           coalesce(p.enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND n.read_at IS NULL AND (
             CASE n.kind WHEN 'letter' THEN p.letters AND EXISTS (SELECT 1 FROM letters l WHERE l.id=n.entity_id)
-            WHEN 'touch_wait' THEN p.touch AND EXISTS (SELECT 1 FROM touch_rounds r WHERE r.id=n.entity_id AND r.status='waiting')
+            WHEN 'touch_wait' THEN p.touch AND EXISTS (SELECT 1 FROM touch_rounds r
+              WHERE r.id=n.entity_id AND r.status='waiting' AND r.initiated_at+interval '6 hours'>now())
             WHEN 'touch_match' THEN p.touch
             WHEN 'meeting' THEN p.meetings AND e.kind='meeting' AND e.starts_at=m.meeting_at AND e.starts_at>now()
               AND m.lead_minutes IN (1440,p.meeting_minutes)

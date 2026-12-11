@@ -20,12 +20,10 @@ use crate::{
 };
 
 const MAX_UPLOAD: usize = 15 * 1024 * 1024;
-const DEFAULT_QUOTA: i64 = 5 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct MediaStore {
     root: Arc<PathBuf>,
-    quota: i64,
     decode_slots: Arc<Semaphore>,
 }
 
@@ -36,11 +34,6 @@ impl MediaStore {
                 std::env::var_os("MEDIA_DIR")
                     .map_or_else(|| PathBuf::from(".local/media"), PathBuf::from),
             ),
-            quota: std::env::var("MEDIA_QUOTA_BYTES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .filter(|v| *v > 0)
-                .unwrap_or(DEFAULT_QUOTA),
             decode_slots: Arc::new(Semaphore::new(1)),
         }
     }
@@ -56,7 +49,6 @@ pub fn routes() -> Router<AppState> {
             "/media",
             post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD + 64 * 1024)),
         )
-        .route("/media/usage", get(usage))
         .route("/media/{id}", get(original).delete(delete_upload))
         .route("/media/{id}/thumb", get(thumbnail))
         .route("/me/avatar", put(avatar))
@@ -89,7 +81,7 @@ struct Encoded {
     height: u32,
 }
 
-fn encode_image(bytes: Vec<u8>) -> ApiResult<Encoded> {
+fn encode_image(bytes: Vec<u8>, full_size: bool) -> ApiResult<Encoded> {
     let unsupported = || {
         ApiError::invalid(
             "Выберите фотографию JPEG, PNG или WebP. Для HEIC экспортируйте фото как JPEG.",
@@ -117,7 +109,7 @@ fn encode_image(bytes: Vec<u8>) -> ApiResult<Encoded> {
     let orientation = decoder.orientation().map_err(|_| invalid())?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| invalid())?;
     image.apply_orientation(orientation);
-    if image.width() > 2048 || image.height() > 2048 {
+    if !full_size && (image.width() > 2048 || image.height() > 2048) {
         image = image.resize(2048, 2048, image::imageops::FilterType::Lanczos3);
     }
     let image = image.into_rgb8();
@@ -137,9 +129,28 @@ fn encode_image(bytes: Vec<u8>) -> ApiResult<Encoded> {
     Ok(encoded)
 }
 
+#[derive(Deserialize)]
+struct UploadOptions {
+    #[serde(default)]
+    full_size: bool,
+}
+
+fn storage_error(error: std::io::Error) -> ApiError {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "STORAGE_FULL",
+            "На сервере закончилось место",
+        )
+    } else {
+        ApiError::internal()
+    }
+}
+
 async fn upload(
     State(state): State<AppState>,
     Mutation(auth): Mutation,
+    Query(options): Query<UploadOptions>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Upload>> {
     let permit = state
@@ -184,7 +195,7 @@ async fn upload(
     }
     let encoded = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        encode_image(bytes)
+        encode_image(bytes, options.full_size)
     })
     .await
     .map_err(|_| ApiError::internal())??;
@@ -193,31 +204,21 @@ async fn upload(
     let total = (encoded.image.len() + encoded.thumb.len()) as i64;
     let mut tx = state.db.begin().await?;
     pair_lock(&mut tx, auth.couple_id).await?;
-    let used: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(bytes),0)::bigint FROM media WHERE couple_id=$1 AND purge_at IS NULL",
-    )
-    .bind(auth.couple_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if used.saturating_add(total) > state.media.quota {
-        return Err(ApiError::conflict("Закончилось место для фотографий"));
-    }
     fs::create_dir_all(&*state.media.root)
         .await
-        .map_err(|_| ApiError::internal())?;
+        .map_err(storage_error)?;
     let pending = state.media.root.join(format!(".pending-{id}"));
-    fs::create_dir(&pending)
-        .await
-        .map_err(|_| ApiError::internal())?;
-    fs::write(pending.join("image.jpg"), &encoded.image)
-        .await
-        .map_err(|_| ApiError::internal())?;
-    fs::write(pending.join("thumb.jpg"), &encoded.thumb)
-        .await
-        .map_err(|_| ApiError::internal())?;
-    fs::rename(&pending, state.media.directory(id))
-        .await
-        .map_err(|_| ApiError::internal())?;
+    fs::create_dir(&pending).await.map_err(storage_error)?;
+    let written = async {
+        fs::write(pending.join("image.jpg"), &encoded.image).await?;
+        fs::write(pending.join("thumb.jpg"), &encoded.thumb).await?;
+        fs::rename(&pending, state.media.directory(id)).await
+    }
+    .await;
+    if let Err(error) = written {
+        let _ = fs::remove_dir_all(&pending).await;
+        return Err(storage_error(error));
+    }
     sqlx::query(
         "INSERT INTO media (id,couple_id,owner_id,bytes,width,height) VALUES ($1,$2,$3,$4,$5,$6)",
     )
@@ -277,25 +278,6 @@ async fn photo(
             }
         })?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
-}
-
-#[derive(Serialize)]
-struct Usage {
-    used_bytes: i64,
-    quota_bytes: i64,
-}
-
-async fn usage(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Usage>> {
-    let used_bytes = sqlx::query_scalar(
-        "SELECT coalesce(sum(bytes),0)::bigint FROM media WHERE couple_id=$1 AND purge_at IS NULL",
-    )
-    .bind(auth.couple_id)
-    .fetch_one(&state.db)
-    .await?;
-    Ok(Json(Usage {
-        used_bytes,
-        quota_bytes: state.media.quota,
-    }))
 }
 
 async fn delete_upload(

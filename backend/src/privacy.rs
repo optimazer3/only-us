@@ -45,7 +45,7 @@ async fn export(State(state): State<AppState>, auth: Auth) -> ApiResult<Response
                 FROM question_answers a JOIN daily_questions d USING (couple_id,local_date) JOIN questions p ON p.id=d.question_id
                 WHERE a.couple_id=$2 AND (a.user_id=$1 OR (d.revealed_at IS NOT NULL AND EXISTS (
                     SELECT 1 FROM question_answers m WHERE m.couple_id=$2 AND m.local_date=a.local_date AND m.user_id=$1)))), '[]'::jsonb),
-            'rituals', coalesce((SELECT jsonb_agg(jsonb_build_object('date',local_date,'choice',choice))
+            'rituals', coalesce((SELECT jsonb_agg(jsonb_build_object('date',local_date,'choice',choice,'custom_text',custom_text))
                 FROM ritual_choices WHERE couple_id=$2 AND user_id=$1), '[]'::jsonb),
             'moods', coalesce((SELECT jsonb_agg(m) FROM moods m WHERE m.couple_id=$2 AND m.expires_at>now()), '[]'::jsonb),
             'notifications', coalesce((SELECT jsonb_agg(n ORDER BY n.created_at DESC) FROM notifications n WHERE n.couple_id=$2 AND n.user_id=$1), '[]'::jsonb)
