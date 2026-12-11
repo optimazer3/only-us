@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test.use({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
+test.use({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
 
 test('mobile tabs respond during scrolling and sheets respect motion preferences', async ({ page }) => {
   const login = process.env.ONLY_US_MVP_LOGIN;
@@ -49,8 +49,24 @@ test('mobile tabs respond during scrolling and sheets respect motion preferences
   await expect(page.getByRole('heading', { name: /Хорошо, что/ })).toBeVisible();
   await scrolling.evaluate(scroll => { scroll.scrollTop = 200; });
   await expect.poll(() => scrolling.evaluate(scroll => scroll.scrollTop)).toBe(200);
-  await nav.getByRole('link', { name: 'Планы' }).tap();
-  await expect(page).toHaveURL(/\/plans$/);
+  let releaseEvents!: () => void;
+  const delayedEvents = new Promise<void>(resolve => { releaseEvents = resolve; });
+  let interceptedEvents = false;
+  await page.route(/\/api\/v1\/events\?/, async route => {
+    interceptedEvents = true;
+    await delayedEvents;
+    await route.continue();
+  });
+  const plans = nav.getByRole('link', { name: 'Планы' });
+  try {
+    await plans.tap();
+    await expect(page).toHaveURL(/\/plans$/);
+    await expect(plans).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Впереди — мы.' })).toBeVisible();
+    await expect.poll(() => interceptedEvents).toBe(true);
+  } finally {
+    releaseEvents();
+  }
   await page.goBack();
   await expect.poll(() => scrolling.evaluate(scroll => scroll.scrollTop)).toBe(200);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);

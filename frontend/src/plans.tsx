@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, type Me } from './api';
@@ -27,6 +27,8 @@ interface Wish {
 
 const dateTime = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 const monthFormat = new Intl.DateTimeFormat('ru', { month: 'long', year: 'numeric' });
+const calendarDate = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' });
+const calendarLabel = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'long' });
 const nextMeeting = queryOptions({
   queryKey: ['meeting'],
   queryFn: async ({ signal }) => ({
@@ -35,10 +37,20 @@ const nextMeeting = queryOptions({
   }),
   refetchInterval: 30_000,
 });
-const wishesQuery = queryOptions({
+export const wishesQuery = queryOptions({
   queryKey: ['wishes'],
   queryFn: ({ signal }) => api<Wish[]>('/wishes', { signal }),
 });
+
+export function eventsQuery(date: Date) {
+  const month = new Date(date.getFullYear(), date.getMonth(), 1);
+  const next = new Date(date.getFullYear(), date.getMonth() + 1, 1);
+  const range = new URLSearchParams({ from: month.toISOString(), until: next.toISOString() });
+  return queryOptions({
+    queryKey: ['events', month.toISOString()],
+    queryFn: ({ signal }) => api<EventItem[]>('/events?' + range, { signal }),
+  });
+}
 
 export function MeetingBanner() {
   const query = useQuery(nextMeeting);
@@ -94,17 +106,22 @@ export function Plans({ me }: { me: Me }) {
   const [eventEditor, setEventEditor] = useState<EventItem | null>();
   const [wishEditor, setWishEditor] = useState<Wish | null>();
   const month = new Date(today.getFullYear(), today.getMonth() + offset, 1);
-  const next = new Date(month.getFullYear(), month.getMonth() + 1, 1);
   const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
   const offsetDays = (month.getDay() + 6) % 7;
-  const range = new URLSearchParams({ from: month.toISOString(), until: next.toISOString() });
-  const events = useQuery({
-    queryKey: ['events', month.toISOString()],
-    queryFn: ({ signal }) => api<EventItem[]>('/events?' + range, { signal }),
-  });
+  const events = useQuery(eventsQuery(month));
   const wishes = useQuery(wishesQuery);
   const completed = wishes.data?.filter(wish => wish.done_at).length ?? 0;
-  const eventsShown = events.data?.filter(event => !selected || localDate(new Date(event.starts_at)) === selected);
+  const eventsByDate = useMemo(() => {
+    const byDate = new Map<string, EventItem[]>();
+    for (const event of events.data ?? []) {
+      const date = calendarDate.format(new Date(event.starts_at));
+      const existing = byDate.get(date);
+      if (existing) existing.push(event);
+      else byDate.set(date, [event]);
+    }
+    return byDate;
+  }, [events.data]);
+  const eventsShown = selected ? eventsByDate.get(selected) ?? [] : events.data;
   const client = useQueryClient();
   const toggle = useMutation({
     mutationFn: (wish: Wish) => api('/wishes/' + wish.id, {
@@ -134,10 +151,10 @@ export function Plans({ me }: { me: Me }) {
           {Array.from({ length: offsetDays }, (_, index) => <span key={'space' + index} />)}
           {Array.from({ length: days }, (_, index) => {
             const date = new Date(month.getFullYear(), month.getMonth(), index + 1);
-            const key = localDate(date);
-            const hasEvent = events.data?.some(event => localDate(new Date(event.starts_at)) === key);
+            const key = calendarDate.format(date);
+            const hasEvent = eventsByDate.has(key);
             return <button className="calendar-day" key={key} type="button" aria-pressed={selected === key}
-              aria-label={date.toLocaleDateString('ru', { day: 'numeric', month: 'long' }) + (hasEvent ? ', есть планы' : '')}
+              aria-label={calendarLabel.format(date) + (hasEvent ? ', есть планы' : '')}
               onClick={() => setSelected(value => value === key ? null : key)}>{index + 1}{hasEvent && <span />}</button>;
           })}
         </div>

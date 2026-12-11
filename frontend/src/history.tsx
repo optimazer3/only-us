@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
+import { infiniteQueryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { api, type Me } from './api';
 import { Failure, Pending, Sheet, field, localDate, photoUrl, submitForm } from './components';
+import { Icon } from './icons';
 import { PhotoViewer } from './photo-viewer';
 
 type Memory = {
@@ -17,6 +18,14 @@ type Memory = {
 
 interface ImageChoice { preview: string; id?: string; file?: File }
 const dateFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' });
+const MAX_PHOTOS = 6;
+
+export const memoriesQuery = infiniteQueryOptions({
+  queryKey: ['memories'],
+  queryFn: ({ pageParam, signal }) => api<Memory[]>('/memories' + (pageParam ? '?before=' + pageParam : ''), { signal }),
+  initialPageParam: '',
+  getNextPageParam: page => page.length === 20 ? page.at(-1)?.id : undefined,
+});
 
 export function LatestMemory() {
   const query = useQuery({ queryKey: ['memories', 'latest'], queryFn: ({ signal }) => api<Memory[]>('/memories?limit=1', { signal }) });
@@ -24,7 +33,7 @@ export function LatestMemory() {
   return item && <section>
     <h2 className="section-title">Последний момент</h2>
     <Link className="card memory-card text-link" to="/history">
-      {item.photos[0] && <span className="memory-cover"><img src={photoUrl(item.photos[0], 'card')} alt="" loading="lazy" /></span>}
+      {item.photos[0] && <span className="memory-cover"><img src={photoUrl(item.photos[0], 'card')} alt="" loading="lazy" decoding="async" /></span>}
       <div className="memory-copy">
         <time className="sub" dateTime={item.event_date}>{dateFormat.format(new Date(item.event_date))}</time>
         <h3>{item.title}</h3>
@@ -43,13 +52,7 @@ export function History({ me }: { me: Me }) {
   const { state } = useLocation();
   const suggested = typeof state?.title === 'string' ? state.title : '';
   const [editor, setEditor] = useState<Memory | null | undefined>(suggested ? null : undefined);
-  const [detail, setDetail] = useState<Memory>();
-  const memories = useInfiniteQuery({
-    queryKey: ['memories'],
-    queryFn: ({ pageParam, signal }) => api<Memory[]>('/memories' + (pageParam ? '?before=' + pageParam : ''), { signal }),
-    initialPageParam: '',
-    getNextPageParam: page => page.length === 20 ? page.at(-1)?.id : undefined,
-  });
+  const memories = useInfiniteQuery(memoriesQuery);
   const entries = memories.data?.pages.flat() ?? [];
   return <>
     <header className="journal-head">
@@ -61,12 +64,9 @@ export function History({ me }: { me: Me }) {
     {memories.isPending && <Pending />}
     {memories.error && <Failure error={memories.error} retry={memories.refetch} />}
     {memories.isSuccess && entries.length === 0 && <p className="sub empty">Здесь будут ваши воспоминания.</p>}
-    {entries.map(item => (
+    {entries.map((item, position) => (
       <article className="card memory-card" key={item.id}>
-        {item.photos[0] && <button className="memory-cover" type="button" onClick={() => setDetail(item)} aria-label={'Открыть фотографии: ' + item.title}>
-          <img src={photoUrl(item.photos[0], 'card')} alt="" loading="lazy" />
-          {item.photos.length > 1 && <span className="memory-count">{item.photos.length} фото</span>}
-        </button>}
+        {item.photos.length > 0 && <MemoryPhotos key={item.photos.join(',')} item={item} first={position === 0} />}
         <div className="memory-copy">
           <time className="sub" dateTime={item.event_date}>{dateFormat.format(new Date(item.event_date))}</time>
           <h3>{item.title}</h3>
@@ -76,13 +76,47 @@ export function History({ me }: { me: Me }) {
       </article>
     ))}
     {memories.hasNextPage && <button type="button" className="secondary" disabled={memories.isFetchingNextPage} onClick={() => void memories.fetchNextPage()}>Ещё моменты</button>}
-    {detail && <Gallery item={detail} close={() => setDetail(undefined)} />}
     {editor !== undefined && <MemoryEditor me={me} entry={editor} suggested={suggested} close={() => setEditor(undefined)} />}
   </>;
 }
 
-function Gallery({ item, close }: { item: Memory; close: () => void }) {
+function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
+  const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
+  const [openedAt, setOpenedAt] = useState<number>();
+  const multiple = item.photos.length > 1;
+  const slides = item.photos.map((id, position) => (
+    <button className="memory-cover" key={id} type="button" tabIndex={position === index ? 0 : -1}
+      onClick={() => setOpenedAt(position)}
+      aria-label={multiple ? `Открыть фото ${position + 1} из ${item.photos.length}: ${item.title}` : 'Открыть фотографии: ' + item.title}>
+      <img src={photoUrl(id, 'card')} alt="" loading={first && position < 2 ? 'eager' : 'lazy'} decoding="async" draggable={false} />
+    </button>
+  ));
+  return <>
+    {multiple ? <div className="memory-carousel" role="group" aria-label={'Фотографии: ' + item.title}>
+      <div className="memory-track" ref={track} onScroll={event => {
+        const { scrollLeft, clientWidth } = event.currentTarget;
+        if (clientWidth) setIndex(Math.max(0, Math.min(item.photos.length - 1, Math.round(scrollLeft / clientWidth))));
+      }}>
+        {slides}
+      </div>
+      <div className="memory-dots">
+        {item.photos.map((id, position) => (
+          <button key={id} type="button" aria-label={`Показать фото ${position + 1} из ${item.photos.length}`}
+            aria-current={index === position ? 'true' : undefined}
+            onClick={() => {
+              const element = track.current;
+              if (element) element.scrollTo({ left: position * element.clientWidth });
+            }} />
+        ))}
+      </div>
+    </div> : slides}
+    {openedAt !== undefined && <Gallery item={item} startAt={openedAt} close={() => setOpenedAt(undefined)} />}
+  </>;
+}
+
+function Gallery({ item, startAt, close }: { item: Memory; startAt: number; close: () => void }) {
+  const [index, setIndex] = useState(startAt);
   const id = item.photos[index];
   const switchPhoto = (change: number) => setIndex(current => Math.min(item.photos.length - 1, Math.max(0, current + change)));
   return <Sheet title={item.title} close={close} fullscreen>
@@ -102,21 +136,58 @@ function MemoryEditor({ me, entry, suggested, close }: { me: Me; entry: Memory |
   const uploads = useRef(new Map<File, string>());
   const requestKey = useRef(crypto.randomUUID());
   const client = useQueryClient();
+  const photoHintId = useId();
+  const [overLimit, setOverLimit] = useState(false);
+  const [uploaded, setUploaded] = useState<number>();
   useEffect(() => () => previews.current.forEach(preview => URL.revokeObjectURL(preview)), []);
+
+  function choosePhotos(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    if (!files.length) return;
+    const room = MAX_PHOTOS - images.length;
+    setOverLimit(files.length > room);
+    const choices = files.slice(0, room).map(file => {
+      const preview = URL.createObjectURL(file);
+      previews.current.push(preview);
+      return { file, preview };
+    });
+    setImages(current => [...current, ...choices]);
+  }
+
+  function removePhoto(image: ImageChoice) {
+    if (image.file) {
+      URL.revokeObjectURL(image.preview);
+      previews.current = previews.current.filter(preview => preview !== image.preview);
+      uploads.current.delete(image.file);
+    }
+    setOverLimit(false);
+    setImages(current => current.filter(photo => photo !== image));
+  }
+
+  const newPhotos = images.filter(image => image.file).length;
   const save = useMutation({
     mutationFn: async (data: FormData | null) => {
       if (!data && entry) return api('/memories/' + entry.id + '?version=' + entry.version, { method: 'DELETE', csrf: me.csrf_token });
       if (!data) return;
       const photos: string[] = [];
-      for (const image of images) {
+      let completed = 0;
+      if (newPhotos) setUploaded(0);
+      for (const [position, image] of images.entries()) {
         if (image.id) photos.push(image.id);
         else if (image.file) {
           let id = uploads.current.get(image.file);
           if (!id) {
-            id = (await uploadPhoto(image.file, me.csrf_token)).id;
-            uploads.current.set(image.file, id);
+            try {
+              id = (await uploadPhoto(image.file, me.csrf_token)).id;
+              uploads.current.set(image.file, id);
+            } catch (error) {
+              if (!(error instanceof Error)) throw error;
+              throw new Error(`Фото ${position + 1} (${image.file.name}). ${error.message}`, { cause: error });
+            }
           }
           photos.push(id);
+          setUploaded(++completed);
         }
       }
       return api('/memories' + (entry ? '/' + entry.id : ''), {
@@ -128,6 +199,7 @@ function MemoryEditor({ me, entry, suggested, close }: { me: Me; entry: Memory |
     },
     onSuccess: () => { void client.invalidateQueries({ queryKey: ['memories'] }); close(); },
     onError: () => { void client.invalidateQueries({ queryKey: ['memories'] }); },
+    onSettled: () => setUploaded(undefined),
   });
   return <Sheet title={entry ? 'Изменить момент' : 'Новый момент'} close={close}>
     <form className="form" onSubmit={submitForm(data => save.mutate(data))}>
@@ -136,23 +208,20 @@ function MemoryEditor({ me, entry, suggested, close }: { me: Me; entry: Memory |
       <label>Воспоминание<textarea name="body" defaultValue={entry?.body} maxLength={4000} /></label>
       {!!images.length && <div className="photo-grid">
         {images.map((image, index) => <div key={image.preview} className="photo-choice">
-          <img src={image.preview} alt={`Фото ${index + 1}`} />
+          <img src={image.preview} alt={`Фото ${index + 1}`} decoding="async" />
           <button type="button" className="icon-btn" disabled={save.isPending} aria-label={`Убрать фото ${index + 1}`}
-            onClick={() => setImages(current => current.filter(photo => photo !== image))}>×</button>
+            onClick={() => removePhoto(image)}>×</button>
         </div>)}
       </div>}
-      <label>Фотографии
-        <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={images.length === 6 || save.isPending} onChange={event => {
-          const choices = Array.from(event.currentTarget.files ?? []).slice(0, 6 - images.length).map(file => {
-            const preview = URL.createObjectURL(file);
-            previews.current.push(preview);
-            return { file, preview };
-          });
-          setImages(current => [...current, ...choices].slice(0, 6));
-          event.currentTarget.value = '';
-        }} />
+      <label className="photo-picker">
+        <span className="photo-picker-action"><Icon name="photo" />Выбрать фотографии</span>
+        <span className="sub" aria-hidden="true">{images.length} из {MAX_PHOTOS}</span>
+        <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={images.length >= MAX_PHOTOS || save.isPending}
+          aria-label="Фотографии" aria-describedby={photoHintId} onChange={choosePhotos} />
       </label>
-      <p className="sub">До шести фото в формате JPEG, PNG или WebP, до 15 МБ каждое.</p>
+      <p className="sub" id={photoHintId}>Можно выбрать сразу несколько фото из медиатеки. JPEG, PNG или WebP, до 15 МБ каждое.</p>
+      {overLimit && <p className="sub" role="status">В один момент помещается шесть фото. Добавлены первые из выбранных.</p>}
+      {uploaded !== undefined && <p className="sub" role="status">Загружено {uploaded} из {newPhotos} фото.</p>}
       {save.error && <Failure error={save.error} />}
       <button className="primary" disabled={save.isPending}>{save.isPending ? 'Сохраняем…' : 'Сохранить момент'}</button>
       {entry && <button type="button" className="secondary" disabled={save.isPending}

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-test.use({ viewport: { width: 390, height: 744 }, isMobile: true, hasTouch: true });
+test.use({ viewport: { width: 390, height: 744 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
 
 async function fixtureImage(page: Page, name: string, width: number, height: number) {
   const png = await page.evaluate(({ width, height }) => {
@@ -33,19 +33,72 @@ test('previews retain the image proportions and the viewer zooms without changin
   await page.getByRole('button', { name: 'Сохранить новый момент' }).tap();
   const editor = page.getByRole('dialog', { name: 'Новый момент' });
   await editor.getByLabel('Название').fill('Два кадра');
-  await editor.getByLabel('Фотографии').setInputFiles([wide, tall]);
-  await editor.getByRole('button', { name: 'Сохранить момент' }).tap();
+  const chooser = page.waitForEvent('filechooser');
+  await editor.locator('input[type="file"]').tap();
+  const picker = await chooser;
+  expect(picker.isMultiple()).toBe(true);
+  await picker.setFiles([wide, tall]);
+  await expect(editor.locator('.photo-choice')).toHaveCount(2);
+  const uploadFailure = '**/api/v1/media';
+  let attempts = 0;
+  await page.route(uploadFailure, async route => {
+    if (++attempts === 2) await route.fulfill({ status: 503, json: { message: 'Не удалось сохранить фото. Попробуйте ещё раз.' } });
+    else await route.continue();
+  });
+  const save = editor.getByRole('button', { name: 'Сохранить момент' });
+  await save.tap();
+  await expect(editor.getByRole('alert')).toContainText('Фото 2 (tall.png)');
+  await save.tap();
   await expect(editor).toHaveCount(0);
+  expect(attempts).toBe(3);
 
-  const cover = page.getByRole('button', { name: 'Открыть фотографии: Два кадра' });
+  const carousel = page.getByRole('group', { name: 'Фотографии: Два кадра' });
+  const track = carousel.locator('.memory-track');
+  const firstDot = carousel.getByRole('button', { name: 'Показать фото 1 из 2' });
+  const secondDot = carousel.getByRole('button', { name: 'Показать фото 2 из 2' });
+  const cover = carousel.getByRole('button', { name: 'Открыть фото 1 из 2: Два кадра' });
   const coverImage = cover.locator('img');
-  await expect.poll(() => coverImage.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1280, 640]);
-  const box = await coverImage.boundingBox();
-  expect(box!.width / box!.height).toBeCloseTo(2, 1);
+  await expect.poll(() => coverImage.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([1280, 640]);
+  await expect(coverImage).toHaveCSS('object-fit', 'contain');
+  const carouselHeight = await track.evaluate(element => element.clientHeight);
+  await expect(firstDot).toHaveAttribute('aria-current', 'true');
+  if (browserName === 'chromium') {
+    await track.scrollIntoViewIfNeeded();
+    const frame = (await track.boundingBox())!;
+    const touch = await context.newCDPSession(page);
+    const x = Math.round(frame.x + frame.width * .82);
+    const y = Math.round(frame.y + frame.height * .45);
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 8; step++) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ x: Math.round(x - step * frame.width * .08), y }],
+      });
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+  } else {
+    await secondDot.tap();
+  }
+  await expect(secondDot).toHaveAttribute('aria-current', 'true');
+  await expect.poll(() => track.evaluate(element => Math.abs(element.scrollLeft - element.clientWidth))).toBeLessThan(2);
+  expect(await track.evaluate(element => element.clientHeight)).toBe(carouselHeight);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const secondCover = carousel.getByRole('button', { name: 'Открыть фото 2 из 2: Два кадра' });
+  await expect(secondCover).toBeInViewport({ ratio: .95 });
+  const secondPreview = secondCover.locator('img');
+  await expect.poll(() => secondPreview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([640, 1280]);
+  await expect(secondPreview).toHaveCSS('object-fit', 'contain');
+  await secondCover.tap();
+  const gallery = page.getByRole('dialog', { name: 'Два кадра' });
+  await expect(gallery.getByRole('img', { name: 'Фотография 2' })).toBeVisible();
+  await gallery.getByRole('button', { name: 'Закрыть' }).tap();
+  await expect(gallery).toHaveCount(0);
+  await expect(secondDot).toHaveAttribute('aria-current', 'true');
+  await firstDot.tap();
+  await expect.poll(() => track.evaluate(element => element.scrollLeft)).toBeLessThan(2);
   await page.screenshot({ path: info.outputPath('photo-preview.png') });
   await cover.tap();
 
-  const gallery = page.getByRole('dialog', { name: 'Два кадра' });
   const viewport = gallery.locator('.photo-viewport');
   const image = gallery.getByRole('img', { name: 'Фотография 1' });
   const scale = () => image.evaluate(node => new DOMMatrixReadOnly(getComputedStyle(node).transform).a);

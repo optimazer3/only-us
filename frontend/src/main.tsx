@@ -1,22 +1,21 @@
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { LazyMotion, useReducedMotion } from 'motion/react';
-import * as m from 'motion/react-m';
+import { LazyMotion } from 'motion/react';
 import {
   createBrowserRouter, Navigate, NavLink, Link, Outlet, RouterProvider, ScrollRestoration,
-  matchPath, useLocation, useOutletContext,
+  matchPath, useLocation, useNavigate, useOutletContext,
 } from 'react-router-dom';
 import { Login, Registration } from './auth';
 import type { Me } from './api';
 import { Brand, Failure, Heading, Pending } from './components';
-import { meQuery } from './data';
+import { coupleQuery, meQuery, sessionsQuery } from './data';
 import { Home } from './home';
-import { History } from './history';
+import { History, memoriesQuery } from './history';
 import { InboxButton } from './inbox';
 import { Icon, type IconName } from './icons';
 import { Profile, Setup } from './profile';
-import { Plans } from './plans';
+import { eventsQuery, Plans, wishesQuery } from './plans';
 import { PwaStatus, PwaStatusProvider } from './pwa';
 import { Together } from './together';
 import { useRealtime } from './live';
@@ -112,12 +111,12 @@ function Private() {
 function TabLayout() {
   const me = useOutletContext<Me>();
   const { pathname, hash } = useLocation();
-  const reduced = useReducedMotion();
+  const navigate = useNavigate();
   const tabIndex = tabs.findIndex(tab => matchPath(tab.path, pathname));
-  const previousTab = useRef(tabIndex);
   const scroller = useRef<HTMLElement>(null);
   const positions = useRef(new Map<number, number>());
   const restoredScroller = useRef<HTMLElement>(null);
+  const tabTouch = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const attachScroller = useCallback((element: HTMLElement | null) => {
     scroller.current = element;
     if (!element) return;
@@ -127,8 +126,49 @@ function TabLayout() {
       restoredScroller.current = null;
     };
   }, [tabIndex]);
-  const direction = Math.sign(tabIndex - previousTab.current);
-  useLayoutEffect(() => { previousTab.current = tabIndex; }, [tabIndex]);
+  useEffect(() => {
+    // Let the first screen load before warming the photo journal.
+    const timer = setTimeout(() => {
+      if (!document.hidden && navigator.onLine) void client.prefetchInfiniteQuery(memoriesQuery);
+    }, 750);
+    return () => clearTimeout(timer);
+  }, []);
+
+  function prepareTab(path: string) {
+    if (path === pathname || !navigator.onLine) return;
+    switch (path) {
+      case '/history':
+        void client.prefetchInfiniteQuery(memoriesQuery);
+        break;
+      case '/plans':
+        void client.prefetchQuery(eventsQuery(new Date()));
+        void client.prefetchQuery(wishesQuery);
+        break;
+      case '/profile':
+        void client.prefetchQuery(sessionsQuery);
+        break;
+      case '/':
+      case '/together':
+        void client.prefetchQuery(coupleQuery);
+        break;
+    }
+  }
+
+  function startTabTouch(event: TouchEvent<HTMLAnchorElement>) {
+    const point = event.touches.length === 1 ? event.touches[0] : undefined;
+    tabTouch.current = point && { id: point.identifier, x: point.clientX, y: point.clientY };
+  }
+
+  function finishTabTouch(event: TouchEvent<HTMLAnchorElement>, path: string) {
+    const start = tabTouch.current;
+    tabTouch.current = undefined;
+    const end = event.changedTouches[0];
+    if (!start || !end || event.touches.length || start.id !== end.identifier ||
+      Math.hypot(end.clientX - start.x, end.clientY - start.y) > 10) return;
+    // Handle a tap even if Safari suppresses the follow-up click during momentum scrolling.
+    if (event.cancelable) event.preventDefault();
+    if (path !== pathname) void navigate(path, { flushSync: true });
+  }
 
   useLayoutEffect(() => {
     const scroll = scroller.current;
@@ -167,17 +207,17 @@ function TabLayout() {
       {/* Safari can carry an active scroll into new content when it shares the same element. */}
       <main className="tab-scroll" key={tabIndex} ref={attachScroller} tabIndex={0}>
         <PageShell me={me}>
-          <m.div className="tab-content"
-            initial={reduced || !direction ? false : { opacity: .65, x: 12 * direction }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: .28, ease: [.2, .8, .2, 1] }}>
+          <div className="tab-content">
             <Outlet context={me} />
-          </m.div>
+          </div>
         </PageShell>
       </main>
       <nav className="nav" aria-label="Основная навигация" style={{ '--tab': tabIndex } as CSSProperties}>
         <span className="nav-indicator" aria-hidden="true" />
-        {tabs.map(tab => <NavLink key={tab.path} to={tab.path} end>
+        {tabs.map(tab => <NavLink key={tab.path} to={tab.path} end
+          onPointerEnter={() => prepareTab(tab.path)} onFocus={() => prepareTab(tab.path)}
+          onTouchStart={startTabTouch} onTouchCancel={() => { tabTouch.current = undefined; }}
+          onTouchEnd={event => finishTabTouch(event, tab.path)}>
           <Icon name={tab.icon} /><span>{tab.label}</span>
         </NavLink>)}
       </nav>

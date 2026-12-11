@@ -235,6 +235,11 @@ html:has(.tab-layout), body:has(.tab-layout) {
 }
 .tab-scroll > .shell { min-height: 100%; }
 .tab-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tab-content { animation: tab-enter .16s ease-out; }
+@keyframes tab-enter {
+  from { opacity: .94; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .nav {
   --nav-inset: 5px;
   position: absolute;
@@ -281,12 +286,12 @@ html:has(.tab-layout), body:has(.tab-layout) {
   font-size: 10px;
   font-weight: 500;
   text-decoration: none;
-  transition: color .23s ease-out;
+  transition: color .12s ease-out;
 }
 .nav a[aria-current='page'] { color: var(--accent); }
 .nav .ico { width: 23px; height: 23px; stroke-width: 1.6; }
 .nav a:focus-visible { outline-offset: -3px; }
-.nav a > * { transition: transform .18s var(--ease); }
+.nav a > * { transition: transform .13s var(--ease); }
 .nav a[aria-current='page']:not(:active) .ico { transform: translateY(-1px) scale(1.05); }
 .nav a:active > * { transform: translateY(1px) scale(.93); }
 .nav-indicator {
@@ -299,7 +304,7 @@ html:has(.tab-layout), body:has(.tab-layout) {
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
   transform: translateX(calc(var(--tab) * 100%)) scaleX(.94);
-  transition: transform .42s cubic-bezier(.22, 1.12, .36, 1);
+  transition: transform .23s var(--ease);
 }
 .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .form label:not(.checkbox) { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
@@ -377,7 +382,72 @@ input:not([type='checkbox']), select {
 .memory-copy p { white-space: pre-wrap; }
 .memory-cover { position: relative; display: block; width: 100%; padding: 0; background: var(--surface2); }
 .memory-cover img { display: block; width: auto; height: auto; max-width: 100%; max-height: min(62svh, 510px); margin-inline: auto; object-fit: contain; }
-.memory-count { position: absolute; bottom: 10px; right: 12px; border-radius: 20px; padding: 4px 10px; background: #111311d9; color: #eee; font-size: 12px; }
+.memory-track {
+  display: flex;
+  aspect-ratio: 4 / 3;
+  overflow: auto hidden;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.memory-track::-webkit-scrollbar { display: none; }
+.memory-track .memory-cover {
+  display: flex;
+  align-items: center;
+  flex: 0 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  touch-action: pan-x pan-y;
+  user-select: none;
+}
+.memory-track .memory-cover:active { transform: none; }
+.memory-track .memory-cover:focus-visible { outline-offset: -3px; z-index: 1; }
+.memory-track img { width: 100%; height: 100%; max-height: 100%; pointer-events: none; }
+.memory-dots {
+  display: flex;
+  justify-content: center;
+  margin-bottom: -10px;
+}
+.memory-dots button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 12px;
+}
+.memory-dots button::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: .45;
+  transition: transform .16s var(--ease), opacity .16s;
+}
+.memory-dots button[aria-current]::before { transform: scale(1.35); background: var(--accent); opacity: 1; }
+.form label.photo-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--accent);
+}
+.photo-picker-action { display: flex; align-items: center; gap: 9px; }
+.photo-picker-action .ico { width: 20px; height: 20px; }
+.photo-picker input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.photo-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.photo-picker:has(:disabled) { opacity: .55; }
+@media (prefers-reduced-motion: reduce) {
+  .memory-track { scroll-behavior: auto; }
+}
 .sheet {
   --sheet-travel: 38px;
   position: fixed;
