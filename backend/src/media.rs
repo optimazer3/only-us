@@ -20,6 +20,8 @@ use crate::{
 };
 
 const MAX_UPLOAD: usize = 15 * 1024 * 1024;
+const CARD_EDGE: u32 = 1280;
+const CARD_FILE: &str = "preview-card.jpg";
 
 #[derive(Clone)]
 pub struct MediaStore {
@@ -56,6 +58,7 @@ pub fn routes() -> Router<AppState> {
         .route("/media/{id}/preview", get(preview))
         .route("/me/avatar", put(avatar))
         .route("/memories", get(memories).post(create_memory))
+        .route("/memories/{id}/reaction", put(react_to_memory))
         .route(
             "/memories/{id}",
             get(memory).patch(update_memory).delete(delete_memory),
@@ -80,6 +83,7 @@ fn size_error() -> ApiError {
 struct Encoded {
     image: Vec<u8>,
     thumb: Vec<u8>,
+    card: Option<Vec<u8>>,
     width: u32,
     height: u32,
 }
@@ -115,6 +119,11 @@ fn encode_image(bytes: Vec<u8>, full_size: bool) -> ApiResult<Encoded> {
     if !full_size && (image.width() > 2048 || image.height() > 2048) {
         image = image.resize(2048, 2048, image::imageops::FilterType::Lanczos3);
     }
+    let card = if !full_size && image.width().max(image.height()) > CARD_EDGE {
+        Some(encode_preview(&image, CARD_EDGE).map_err(|_| invalid())?)
+    } else {
+        None
+    };
     let thumb = image.thumbnail(400, 400).into_rgb8();
     let image = image.into_rgb8();
     let mut encoded = Encoded {
@@ -122,6 +131,7 @@ fn encode_image(bytes: Vec<u8>, full_size: bool) -> ApiResult<Encoded> {
         height: image.height(),
         image: Vec::new(),
         thumb: Vec::new(),
+        card,
     };
     JpegEncoder::new_with_quality(&mut encoded.image, 86)
         .encode_image(&image)
@@ -130,6 +140,15 @@ fn encode_image(bytes: Vec<u8>, full_size: bool) -> ApiResult<Encoded> {
         .encode_image(&thumb)
         .map_err(|_| invalid())?;
     Ok(encoded)
+}
+
+fn encode_preview(image: &DynamicImage, edge: u32) -> image::ImageResult<Vec<u8>> {
+    let resized = image
+        .resize(edge, edge, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, 88).encode_image(&resized)?;
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -204,7 +223,9 @@ async fn upload(
     .map_err(|_| ApiError::internal())??;
 
     let id = Uuid::new_v4();
-    let total = (encoded.image.len() + encoded.thumb.len()) as i64;
+    let total = (encoded.image.len()
+        + encoded.thumb.len()
+        + encoded.card.as_ref().map_or(0, Vec::len)) as i64;
     let mut tx = state.db.begin().await?;
     pair_lock(&mut tx, auth.couple_id).await?;
     fs::create_dir_all(&*state.media.root)
@@ -215,6 +236,9 @@ async fn upload(
     let written = async {
         fs::write(pending.join("image.jpg"), &encoded.image).await?;
         fs::write(pending.join("thumb.jpg"), &encoded.thumb).await?;
+        if let Some(card) = &encoded.card {
+            fs::write(pending.join(CARD_FILE), card).await?;
+        }
         fs::rename(&pending, state.media.directory(id)).await
     }
     .await;
@@ -263,23 +287,25 @@ async fn photo(
     id: Uuid,
     file: &str,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    let directory = visible_directory(&state, &auth, id).await?;
-    let bytes = fs::read(directory.join(file))
+    visible_media(&state, &auth, id).await?;
+    let bytes = fs::read(state.media.directory(id).join(file))
         .await
         .map_err(photo_read_error)?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
 
-async fn visible_directory(state: &AppState, auth: &Auth, id: Uuid) -> ApiResult<PathBuf> {
-    let visible: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.purge_at IS NULL
+async fn visible_media(state: &AppState, auth: &Auth, id: Uuid) -> ApiResult<(i32, i32)> {
+    sqlx::query_as(
+        "SELECT width,height FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.purge_at IS NULL
          AND (m.owner_id=$3 OR EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id)
-            OR EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.avatar_media_id=m.id)))"
-    ).bind(id).bind(auth.couple_id).bind(auth.user_id).fetch_one(&state.db).await?;
-    if !visible {
-        return Err(ApiError::not_found());
-    }
-    Ok(state.media.directory(id))
+            OR EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.avatar_media_id=m.id))",
+    )
+    .bind(id)
+    .bind(auth.couple_id)
+    .bind(auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(ApiError::not_found)
 }
 
 fn photo_read_error(error: std::io::Error) -> ApiError {
@@ -302,12 +328,19 @@ async fn preview(
     Path(id): Path<Uuid>,
     Query(options): Query<PreviewOptions>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    let directory = visible_directory(&state, &auth, id).await?;
+    let (width, height) = visible_media(&state, &auth, id).await?;
+    let directory = state.media.directory(id);
     let (filename, edge) = if options.small {
         ("preview-small.jpg", 320)
     } else {
-        ("preview-card.jpg", 1280)
+        (CARD_FILE, CARD_EDGE)
     };
+    if width.max(height) <= edge as i32 {
+        let bytes = fs::read(directory.join("image.jpg"))
+            .await
+            .map_err(photo_read_error)?;
+        return Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes));
+    }
     let cached = directory.join(filename);
     if let Ok(bytes) = fs::read(&cached).await {
         return Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes));
@@ -321,41 +354,30 @@ async fn preview(
         .await
         .map_err(|_| ApiError::internal())?;
     // Another request may have prepared this preview while this request waited.
-    visible_directory(&state, &auth, id).await?;
+    visible_media(&state, &auth, id).await?;
     if let Ok(bytes) = fs::read(&cached).await {
         return Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes));
     }
     let source = fs::read(directory.join("image.jpg"))
         .await
         .map_err(photo_read_error)?;
-    let (bytes, generated, _permit) = tokio::task::spawn_blocking(move || {
+    let (bytes, _permit) = tokio::task::spawn_blocking(move || {
         let image = image::load_from_memory_with_format(&source, ImageFormat::Jpeg)
             .map_err(|_| ApiError::internal())?;
-        if image.width().max(image.height()) <= edge {
-            return Ok::<_, ApiError>((source, false, permit));
-        }
-        let resized = image
-            .resize(edge, edge, image::imageops::FilterType::Lanczos3)
-            .into_rgb8();
-        let mut bytes = Vec::new();
-        JpegEncoder::new_with_quality(&mut bytes, 88)
-            .encode_image(&resized)
-            .map_err(|_| ApiError::internal())?;
-        Ok((bytes, true, permit))
+        let bytes = encode_preview(&image, edge).map_err(|_| ApiError::internal())?;
+        Ok::<_, ApiError>((bytes, permit))
     })
     .await
     .map_err(|_| ApiError::internal())??;
 
-    if generated {
-        let pending = directory.join(format!(".preview-{}.tmp", Uuid::new_v4()));
-        let stored = async {
-            fs::write(&pending, &bytes).await?;
-            fs::rename(&pending, &cached).await
-        }
-        .await;
-        if stored.is_err() {
-            let _ = fs::remove_file(&pending).await;
-        }
+    let pending = directory.join(format!(".preview-{}.tmp", Uuid::new_v4()));
+    let stored = async {
+        fs::write(&pending, &bytes).await?;
+        fs::rename(&pending, &cached).await
+    }
+    .await;
+    if stored.is_err() {
+        let _ = fs::remove_file(&pending).await;
     }
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
@@ -438,7 +460,22 @@ pub struct Memory {
     version: i32,
     owned: bool,
     photos: Vec<Uuid>,
+    #[sqlx(flatten)]
+    reactions: MemoryReactions,
     created_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct MemoryReactions {
+    #[serde(rename = "mine")]
+    reaction_mine: Option<String>,
+    #[serde(rename = "partner")]
+    reaction_partner: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReactionInput {
+    reaction: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -474,7 +511,9 @@ impl MemoryInput {
 }
 
 const MEMORY_COLUMNS: &str = "m.id, m.title, m.body, m.event_date, m.version, m.created_at,
-    m.author_id=$2 AS owned, ARRAY(SELECT mm.media_id FROM memory_media mm WHERE mm.memory_id=m.id ORDER BY mm.sort_order) AS photos";
+    m.author_id=$2 AS owned, ARRAY(SELECT mm.media_id FROM memory_media mm WHERE mm.memory_id=m.id ORDER BY mm.sort_order) AS photos,
+    (SELECT r.reaction FROM memory_reactions r WHERE r.memory_id=m.id AND r.user_id=$2) AS reaction_mine,
+    (SELECT r.reaction FROM memory_reactions r WHERE r.memory_id=m.id AND r.user_id<>$2) AS reaction_partner";
 
 #[derive(Deserialize)]
 struct MemoryPage {
@@ -508,6 +547,58 @@ async fn memory(
 ) -> ApiResult<Json<Memory>> {
     let mut db = state.db.acquire().await?;
     Ok(Json(memory_row(&mut db, &auth, id).await?))
+}
+
+async fn react_to_memory(
+    State(state): State<AppState>,
+    Mutation(auth): Mutation,
+    Path(id): Path<Uuid>,
+    ApiJson(input): ApiJson<ReactionInput>,
+) -> ApiResult<Json<MemoryReactions>> {
+    let reaction = input.reaction.as_deref();
+    if !matches!(
+        reaction,
+        None | Some("heart" | "love" | "hands" | "touched" | "sparkle")
+    ) {
+        return Err(ApiError::invalid("Выберите реакцию из списка"));
+    }
+    let mut tx = state.db.begin().await?;
+    pair_lock(&mut tx, auth.couple_id).await?;
+    let allowed: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memories WHERE id=$1 AND couple_id=$2)")
+            .bind(id)
+            .bind(auth.couple_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !allowed {
+        return Err(ApiError::not_found());
+    }
+    let changed = if let Some(reaction) = reaction {
+        sqlx::query(
+            "INSERT INTO memory_reactions(memory_id,couple_id,user_id,reaction) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (memory_id,user_id) DO UPDATE SET reaction=EXCLUDED.reaction
+             WHERE memory_reactions.reaction IS DISTINCT FROM EXCLUDED.reaction",
+        )
+        .bind(id).bind(auth.couple_id).bind(auth.user_id).bind(reaction)
+        .execute(&mut *tx).await?
+    } else {
+        sqlx::query(
+            "DELETE FROM memory_reactions WHERE memory_id=$1 AND couple_id=$2 AND user_id=$3",
+        )
+        .bind(id)
+        .bind(auth.couple_id)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?
+    };
+    let result = memory_row(&mut tx, &auth, id).await?;
+    tx.commit().await?;
+    if changed.rows_affected() != 0 {
+        state
+            .realtime
+            .change(auth.couple_id, "memory.updated", Some(id), None);
+    }
+    Ok(Json(result.reactions))
 }
 
 async fn memory_row(db: &mut PgConnection, auth: &Auth, id: Uuid) -> ApiResult<Memory> {

@@ -32,7 +32,7 @@ if [[ $operation == backup ]]; then
         resume=1
     fi
     "${compose[@]}" exec -T postgres pg_dump -Fc -U only_us only_us > "$work/database.dump"
-    "${compose[@]}" run --rm --no-deps -T --entrypoint tar app --exclude='./.pending-*' -C /app/media -cf - . > "$work/media.tar"
+    "${compose[@]}" run --rm --no-deps -T --entrypoint tar app --exclude='./.pending-*' --exclude='*/.preview-*.tmp' -C /app/media -cf - . > "$work/media.tar"
     if [[ $resume -eq 1 ]]; then "${compose[@]}" start app >&2; resume=0; fi
     encrypted=$(mktemp -- "$archive.XXXXXX")
     tar -C "$work" -cf - database.dump media.tar |
@@ -75,7 +75,7 @@ with tarfile.open(sys.argv[1]) as archive:
         name = member.name.removeprefix("./")
         if member.isdir() and (name in {"", "."} or re.fullmatch(identifier, name)):
             continue
-        if member.isfile() and re.fullmatch(identifier + r"/(?:image|thumb)\.jpg", name):
+        if member.isfile() and re.fullmatch(identifier + r"/(?:image|thumb|preview-card|preview-small)\.jpg", name):
             continue
         raise SystemExit("Unexpected media archive entry")
 PY

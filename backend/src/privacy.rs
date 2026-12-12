@@ -36,7 +36,9 @@ async fn export(State(state): State<AppState>, auth: Auth) -> ApiResult<Response
             'wishes', coalesce((SELECT jsonb_agg(w) FROM wishes w WHERE w.couple_id=$2), '[]'::jsonb),
             'memories', coalesce((SELECT jsonb_agg(to_jsonb(m) || jsonb_build_object('photos',
                 coalesce((SELECT jsonb_agg('/api/v1/media/' || a.media_id::text ORDER BY a.sort_order)
-                    FROM memory_media a WHERE a.memory_id=m.id AND a.couple_id=$2), '[]'::jsonb)))
+                    FROM memory_media a WHERE a.memory_id=m.id AND a.couple_id=$2), '[]'::jsonb),
+                'reactions', coalesce((SELECT jsonb_agg(jsonb_build_object('mine',r.user_id=$1,'reaction',r.reaction) ORDER BY (r.user_id=$1) DESC)
+                    FROM memory_reactions r WHERE r.memory_id=m.id AND r.couple_id=$2), '[]'::jsonb)))
                 FROM memories m WHERE m.couple_id=$2), '[]'::jsonb),
             'letters', coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'mine',sender_id=$1,'sent_at',sent_at,
                 'body',CASE WHEN sender_id=$1 OR opened_at IS NOT NULL THEN body END))

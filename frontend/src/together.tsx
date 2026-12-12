@@ -6,9 +6,9 @@ import { api, type Me } from './api';
 import { Failure, Heading, Pending, Sheet, field, submitForm } from './components';
 import { coupleQuery } from './data';
 import { Icon } from './icons';
+import { playSignalSound, prepareSignalSound, type Signal } from './signal-sound';
 import { TouchCard } from './touch';
 
-type Signal = 'hug' | 'miss';
 type Mood = { mine: boolean; mood: string; note: string };
 type Question = { local_date: string; prompt: string; mine: string | null; other: string | null; locked: boolean };
 type Ritual = { local_date: string; mine: string | null; mine_text: string | null; other_text: string | null; result: 'match' | 'different' | null };
@@ -44,16 +44,21 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
       delete keys.current[kind];
       setSent({ kind, token: performance.now() });
       navigator.vibrate?.(24);
+      playSignalSound(kind);
       void client.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
+  function sendSignal(kind: Signal) {
+    prepareSignalSound();
+    send.mutate(kind);
+  }
   return <section className={compact ? 'hero-signal' : 'signal-actions'}>
     {compact ? <button type="button" className="icon-btn" aria-label="Обнять партнёра"
-      disabled={send.isPending} onClick={() => send.mutate('hug')}><Icon name="heart" /></button> : <div className="tiles">
-      <button type="button" className="tile" disabled={send.isPending} onClick={() => send.mutate('hug')}>
+      disabled={send.isPending} onClick={() => sendSignal('hug')}><Icon name="heart" /></button> : <div className="tiles">
+      <button type="button" className="tile" disabled={send.isPending} onClick={() => sendSignal('hug')}>
         <Icon name="heart" /><strong>Обнять</strong><span>Чуть теплее на расстоянии</span>
       </button>
-      <button type="button" className="tile" disabled={send.isPending} onClick={() => send.mutate('miss')}>
+      <button type="button" className="tile" disabled={send.isPending} onClick={() => sendSignal('miss')}>
         <Icon name="moon" /><strong>Скучаю</strong><span>Дать знать, что думаешь</span>
       </button>
       {quick && <>

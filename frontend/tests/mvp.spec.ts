@@ -71,6 +71,19 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await expect(partner.getByRole('img', { name: 'Фотография 1' })).toBeVisible();
     await partner.getByRole('button', { name: 'Закрыть' }).click();
 
+    const journalCard = (viewer: Page) => viewer.locator('article').filter({ hasText: 'Погулять под дождём' });
+    const pick = (viewer: Page) => journalCard(viewer).getByRole('button', { name: 'Выбрать реакцию' });
+    const heart = (viewer: Page) => journalCard(viewer).getByRole('group', { name: 'Реакции', exact: true })
+      .getByRole('button', { name: 'Сердце' });
+    await pick(partner).click();
+    await journalCard(partner).getByRole('group', { name: 'Выбор реакции' }).getByRole('button', { name: 'Сердце' }).click();
+    await expect(heart(page)).toHaveAttribute('aria-pressed', 'false');
+    await heart(page).click();
+    await expect(heart(partner)).toHaveText(/2/);
+    await heart(page).click();
+    await expect(heart(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(heart(partner)).toHaveText('❤️');
+
     await firstNav.getByRole('link', { name: 'Вместе' }).click();
     await otherNav.getByRole('link', { name: 'Вместе' }).click();
     const card = page.locator('.together-live');

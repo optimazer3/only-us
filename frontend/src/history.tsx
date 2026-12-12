@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import { infiniteQueryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { api, type Me } from './api';
 import { Failure, Pending, Sheet, field, localDate, photoUrl, submitForm } from './components';
@@ -14,7 +14,18 @@ type Memory = {
   version: number;
   owned: boolean;
   photos: string[];
+  reactions: Reactions;
 };
+
+const reactionChoices = [
+  { id: 'heart', emoji: '❤️', label: 'Сердце' },
+  { id: 'love', emoji: '🥰', label: 'Влюблённость' },
+  { id: 'hands', emoji: '🫶', label: 'С любовью' },
+  { id: 'touched', emoji: '🥹', label: 'Трогательно' },
+  { id: 'sparkle', emoji: '✨', label: 'Искры' },
+] as const;
+type Reaction = typeof reactionChoices[number]['id'];
+type Reactions = { mine: Reaction | null; partner: Reaction | null };
 
 interface ImageChoice { preview: string; id?: string; file?: File }
 const dateFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' });
@@ -71,7 +82,10 @@ export function History({ me }: { me: Me }) {
           <time className="sub" dateTime={item.event_date}>{dateFormat.format(new Date(item.event_date))}</time>
           <h3>{item.title}</h3>
           {item.body && <p>{item.body}</p>}
-          {item.owned && <button type="button" className="tiny" onClick={() => setEditor(item)}>Изменить</button>}
+          <div className="memory-actions">
+            <MemoryReactions item={item} csrf={me.csrf_token} />
+            {item.owned && <button type="button" className="tiny" onClick={() => setEditor(item)}>Изменить</button>}
+          </div>
         </div>
       </article>
     ))}
@@ -80,20 +94,91 @@ export function History({ me }: { me: Me }) {
   </>;
 }
 
+function MemoryReactions({ item, csrf }: { item: Memory; csrf: string }) {
+  const [choosing, setChoosing] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const pickerId = useId();
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: (reaction: Reaction | null) => api<Reactions>('/memories/' + item.id + '/reaction', {
+      method: 'PUT', csrf, body: { reaction },
+    }),
+    onSuccess: reactions => {
+      client.setQueryData<InfiniteData<Memory[]>>(memoriesQuery.queryKey, data => data && ({
+        ...data,
+        pages: data.pages.map(page => page.map(entry => entry.id === item.id ? { ...entry, reactions } : entry)),
+      }));
+    },
+  });
+  const mine = save.isPending ? save.variables : item.reactions.mine;
+  const partner = item.reactions.partner;
+
+  useEffect(() => {
+    if (choosing) picker.current?.querySelector('button')?.focus();
+  }, [choosing]);
+
+  function choose(reaction: Reaction) {
+    setChoosing(false);
+    toggle.current?.focus();
+    save.mutate(reaction === mine ? null : reaction);
+  }
+
+  return <div className="memory-reactions">
+    <div className="memory-reaction-bar" role="group" aria-label="Реакции">
+      {reactionChoices.filter(choice => choice.id === mine || choice.id === partner).map(choice => (
+        <button key={choice.id} type="button" className="memory-reaction-chip" disabled={save.isPending}
+          aria-label={choice.label} aria-pressed={choice.id === mine} onClick={() => choose(choice.id)}>
+          <span aria-hidden="true">{choice.emoji}</span>
+          {choice.id === mine && choice.id === partner && <span>2</span>}
+        </button>
+      ))}
+      <button type="button" className="icon-btn memory-reaction-toggle" ref={toggle}
+        aria-label="Выбрать реакцию" aria-expanded={choosing} aria-controls={pickerId}
+        onClick={() => setChoosing(current => !current)}><Icon name="smile" /></button>
+    </div>
+    <div className="memory-reaction-picker" id={pickerId} ref={picker} role="group" aria-label="Выбор реакции" hidden={!choosing}
+      onKeyDown={event => {
+        if (event.key !== 'Escape') return;
+        setChoosing(false);
+        toggle.current?.focus();
+      }}>
+      {reactionChoices.map(choice => <button key={choice.id} type="button" aria-label={choice.label} disabled={save.isPending}
+        aria-pressed={choice.id === mine} onClick={() => choose(choice.id)}>{choice.emoji}</button>)}
+    </div>
+    {save.error && <p className="sub memory-reaction-error" role="alert">{save.error.message}</p>}
+  </div>;
+}
+
 function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
+  const carousel = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
   const [openedAt, setOpenedAt] = useState<number>();
+  const [near, setNear] = useState(first);
   const multiple = item.photos.length > 1;
+  useEffect(() => {
+    const element = carousel.current;
+    if (near || !element) return;
+    // Load the small set of previews as soon as the card nears the viewport, including the hidden slides.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      observer.disconnect();
+      setNear(true);
+    }, { root: element.closest('.tab-scroll'), rootMargin: '320px 0px' });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [near]);
   const slides = item.photos.map((id, position) => (
     <button className="memory-cover" key={id} type="button" tabIndex={position === index ? 0 : -1}
       onClick={() => setOpenedAt(position)}
       aria-label={multiple ? `Открыть фото ${position + 1} из ${item.photos.length}: ${item.title}` : 'Открыть фотографии: ' + item.title}>
-      <img src={photoUrl(id, 'card')} alt="" loading={first && position < 2 ? 'eager' : 'lazy'} decoding="async" draggable={false} />
+      {(!multiple || near) && <img src={photoUrl(id, 'card')} alt="" loading={multiple || first ? 'eager' : 'lazy'}
+        fetchPriority={first && position === 0 ? 'high' : undefined} decoding="async" draggable={false} />}
     </button>
   ));
   return <>
-    {multiple ? <div className="memory-carousel" role="group" aria-label={'Фотографии: ' + item.title}>
+    {multiple ? <div className="memory-carousel" ref={carousel} role="group" aria-label={'Фотографии: ' + item.title}>
       <div className="memory-track" ref={track} onScroll={event => {
         const { scrollLeft, clientWidth } = event.currentTarget;
         if (clientWidth) setIndex(Math.max(0, Math.min(item.photos.length - 1, Math.round(scrollLeft / clientWidth))));
@@ -120,7 +205,8 @@ function Gallery({ item, startAt, close }: { item: Memory; startAt: number; clos
   const id = item.photos[index];
   const switchPhoto = (change: number) => setIndex(current => Math.min(item.photos.length - 1, Math.max(0, current + change)));
   return <Sheet title={item.title} close={close} fullscreen>
-    {id && <PhotoViewer key={id} src={photoUrl(id, 'original')} alt={`Фотография ${index + 1}`} onSwipe={switchPhoto} />}
+    {id && <PhotoViewer key={id} src={photoUrl(id, 'original')} previewSrc={photoUrl(id, 'card')}
+      alt={`Фотография ${index + 1}`} onSwipe={switchPhoto} />}
     {item.photos.length > 1 && <div className="row gallery-controls">
       <button type="button" className="icon-btn" disabled={index === 0} onClick={() => switchPhoto(-1)} aria-label="Предыдущая фотография">‹</button>
       <span className="sub grow" aria-live="polite">{index + 1} из {item.photos.length}</span>

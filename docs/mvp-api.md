@@ -18,6 +18,7 @@
 | PUT /me/avatar | Изменение аватара. Загрузка через POST /media?full_size=true сохраняет разрешение изображения |
 | GET, POST /memories | До 20 моментов за страницу по дате события. Курсор `before` — id последнего момента |
 | GET, PATCH, DELETE /memories/{id} | Детали, собственные правки и удаление с версией. До шести фото |
+| PUT /memories/{id}/reaction | Установить свою реакцию `heart`, `love`, `hands`, `touched` или `sparkle`. `{"reaction":null}` убирает свою реакцию. Возвращает `mine` и `partner`. Эти поля также входят в `reactions` при чтении момента |
 | GET, POST /signals | История и отправка `hug` или `miss` |
 | GET /touch, POST /touch/tap | Текущий раунд и касание. Ожидание длится до шести часов. Ответ передаёт `round_id` в строке запроса |
 | GET, PUT, DELETE /moods/current | Показ, публикация или удаление своего настроения. Через сутки настроение скрывается |

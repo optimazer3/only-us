@@ -16,7 +16,9 @@ function zoomFrom(view: View, from: Point, to: Point, target: number): View {
   return { scale, x: to.x - (from.x - view.x) * factor, y: to.y - (from.y - view.y) * factor };
 }
 
-export function PhotoViewer({ src, alt, onSwipe }: { src: string; alt: string; onSwipe?: (direction: -1 | 1) => void }) {
+export function PhotoViewer({ src, previewSrc, alt, onSwipe }: {
+  src: string; previewSrc?: string; alt: string; onSwipe?: (direction: -1 | 1) => void;
+}) {
   const frame = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const view = useRef(initialView);
@@ -108,7 +110,8 @@ export function PhotoViewer({ src, alt, onSwipe }: { src: string; alt: string; o
       onPointerUp={finish}
       onPointerCancel={event => finish(event, true)}
       onLostPointerCapture={event => finish(event, true)}>
-      <img className="gallery-image" draggable={false} src={src} alt={alt} ref={image} onLoad={() => {
+      {!loaded && previewSrc && <img className="gallery-preview" draggable={false} src={previewSrc} alt="" />}
+      <img className="gallery-image" data-loading={!loaded && !!previewSrc} draggable={false} src={src} alt={alt} ref={image} onLoad={() => {
         apply(view.current);
         setLoaded(true);
       }} />

@@ -29,16 +29,18 @@ test('previews retain the image proportions and the viewer zooms without changin
 
   const wide = await fixtureImage(page, 'wide.png', 1600, 800);
   const tall = await fixtureImage(page, 'tall.png', 900, 1800);
+  const third = await fixtureImage(page, 'third.png', 320, 320);
+  const fourth = await fixtureImage(page, 'fourth.png', 500, 300);
   await nav.getByRole('link', { name: 'История' }).tap();
   await page.getByRole('button', { name: 'Сохранить новый момент' }).tap();
   const editor = page.getByRole('dialog', { name: 'Новый момент' });
-  await editor.getByLabel('Название').fill('Два кадра');
+  await editor.getByLabel('Название').fill('Четыре кадра');
   const chooser = page.waitForEvent('filechooser');
   await editor.locator('input[type="file"]').tap();
   const picker = await chooser;
   expect(picker.isMultiple()).toBe(true);
-  await picker.setFiles([wide, tall]);
-  await expect(editor.locator('.photo-choice')).toHaveCount(2);
+  await picker.setFiles([wide, tall, third, fourth]);
+  await expect(editor.locator('.photo-choice')).toHaveCount(4);
   const uploadFailure = '**/api/v1/media';
   let attempts = 0;
   await page.route(uploadFailure, async route => {
@@ -47,16 +49,19 @@ test('previews retain the image proportions and the viewer zooms without changin
   });
   const save = editor.getByRole('button', { name: 'Сохранить момент' });
   await save.tap();
-  await expect(editor.getByRole('alert')).toContainText('Фото 2 (tall.png)');
+  await expect(editor.getByRole('alert')).toContainText('Фото 2 (tall.png)', { timeout: 15_000 });
   await save.tap();
-  await expect(editor).toHaveCount(0);
-  expect(attempts).toBe(3);
+  await expect(editor).toHaveCount(0, { timeout: 15_000 });
+  expect(attempts).toBe(5);
 
-  const carousel = page.getByRole('group', { name: 'Фотографии: Два кадра' });
+  const carousel = page.getByRole('group', { name: 'Фотографии: Четыре кадра' });
   const track = carousel.locator('.memory-track');
-  const firstDot = carousel.getByRole('button', { name: 'Показать фото 1 из 2' });
-  const secondDot = carousel.getByRole('button', { name: 'Показать фото 2 из 2' });
-  const cover = carousel.getByRole('button', { name: 'Открыть фото 1 из 2: Два кадра' });
+  await expect.poll(() => track.locator('img').evaluateAll(nodes => nodes.map(node => (node as HTMLImageElement).naturalWidth)), {
+    timeout: 12_000,
+  }).toEqual([1280, 640, 320, 500]);
+  const firstDot = carousel.getByRole('button', { name: 'Показать фото 1 из 4' });
+  const secondDot = carousel.getByRole('button', { name: 'Показать фото 2 из 4' });
+  const cover = carousel.getByRole('button', { name: 'Открыть фото 1 из 4: Четыре кадра' });
   const coverImage = cover.locator('img');
   await expect.poll(() => coverImage.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([1280, 640]);
   await expect(coverImage).toHaveCSS('object-fit', 'contain');
@@ -83,13 +88,23 @@ test('previews retain the image proportions and the viewer zooms without changin
   await expect.poll(() => track.evaluate(element => Math.abs(element.scrollLeft - element.clientWidth))).toBeLessThan(2);
   expect(await track.evaluate(element => element.clientHeight)).toBe(carouselHeight);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  const secondCover = carousel.getByRole('button', { name: 'Открыть фото 2 из 2: Два кадра' });
+  const secondCover = carousel.getByRole('button', { name: 'Открыть фото 2 из 4: Четыре кадра' });
   await expect(secondCover).toBeInViewport({ ratio: .95 });
   const secondPreview = secondCover.locator('img');
   await expect.poll(() => secondPreview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([640, 1280]);
   await expect(secondPreview).toHaveCSS('object-fit', 'contain');
-  await secondCover.tap();
-  const gallery = page.getByRole('dialog', { name: 'Два кадра' });
+  const original = (await secondPreview.evaluate((image: HTMLImageElement) => image.src)).replace(/\/preview$/, '');
+  let releaseOriginal!: () => void;
+  const pendingOriginal = new Promise<void>(resolve => { releaseOriginal = resolve; });
+  await page.route(original, async route => { await pendingOriginal; await route.continue(); });
+  const gallery = page.getByRole('dialog', { name: 'Четыре кадра' });
+  try {
+    await secondCover.tap();
+    const fallback = gallery.locator('.gallery-preview');
+    await expect(fallback).toBeVisible();
+    await expect.poll(() => fallback.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(640);
+    await expect(gallery.getByRole('button', { name: 'Приблизить фото' })).toBeDisabled();
+  } finally { releaseOriginal(); }
   await expect(gallery.getByRole('img', { name: 'Фотография 2' })).toBeVisible();
   await gallery.getByRole('button', { name: 'Закрыть' }).tap();
   await expect(gallery).toHaveCount(0);

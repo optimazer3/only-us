@@ -529,6 +529,125 @@ async fn pair_content_persists_and_media_is_private(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn journal_reactions_belong_to_each_partner_and_stay_inside_the_pair(db: PgPool) {
+    let (app, first, second) = pair_fixture(&db).await;
+    let memory = checked(
+        &app,
+        "POST",
+        "/memories",
+        Some(json!({"title":"Момент","event_date":"2025-11-01"})),
+        &first,
+    )
+    .await;
+    assert_eq!(memory["reactions"], json!({"mine":null,"partner":null}));
+    let path = format!("/memories/{}", memory["id"].as_str().unwrap());
+    let endpoint = format!("{path}/reaction");
+    let (a, b) = tokio::join!(
+        checked(
+            &app,
+            "PUT",
+            &endpoint,
+            Some(json!({"reaction":"heart"})),
+            &first
+        ),
+        checked(
+            &app,
+            "PUT",
+            &endpoint,
+            Some(json!({"reaction":"hands"})),
+            &second
+        )
+    );
+    assert_eq!(a["mine"], "heart");
+    assert_eq!(b["mine"], "hands");
+    assert_eq!(
+        checked(&app, "GET", &path, None, &second).await["reactions"],
+        json!({"mine":"hands","partner":"heart"}),
+    );
+    for role in ["love", "love"] {
+        assert_eq!(
+            checked(
+                &app,
+                "PUT",
+                &endpoint,
+                Some(json!({"reaction":role})),
+                &first
+            )
+            .await,
+            json!({"mine":"love","partner":"hands"}),
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            "PUT",
+            &endpoint,
+            Some(json!({"reaction":"invalid"})),
+            Some(&first)
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(&app, "PUT", &endpoint, Some(json!({"reaction":null})), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    sqlx::query(
+        "WITH person AS (
+            INSERT INTO users (id,login,display_name,password_hash)
+            SELECT gen_random_uuid(),'outside','Другой участник',password_hash FROM users WHERE login='first' RETURNING id
+         ), pair AS (INSERT INTO couples (id) VALUES (gen_random_uuid()) RETURNING id)
+         INSERT INTO couple_members (couple_id,user_id,slot) SELECT pair.id,person.id,1 FROM pair,person",
+    ).execute(&db).await.unwrap();
+    let login = send(
+        &app,
+        "POST",
+        "/auth/login",
+        Some(json!({"login":"outside","password":TEST_PASSWORD})),
+        None,
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::NO_CONTENT);
+    let outsider = session_from(&app, login).await;
+    assert_eq!(
+        send(
+            &app,
+            "PUT",
+            &endpoint,
+            Some(json!({"reaction":"sparkle"})),
+            Some(&outsider)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        checked(
+            &app,
+            "PUT",
+            &endpoint,
+            Some(json!({"reaction":null})),
+            &first
+        )
+        .await,
+        json!({"mine":null,"partner":"hands"}),
+    );
+    assert_eq!(
+        checked(&app, "GET", "/me/export", None, &first).await["memories"][0]["reactions"],
+        json!([{"mine":false,"reaction":"hands"}])
+    );
+    checked(&app, "DELETE", &format!("{path}?version=1"), None, &first).await;
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_reactions")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[sqlx::test]
 async fn touch_expires_and_private_answers_stay_sealed(db: PgPool) {
     let (app, first, second) = pair_fixture(&db).await;
     let (a, b) = tokio::join!(
