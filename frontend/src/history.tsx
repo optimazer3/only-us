@@ -156,7 +156,15 @@ function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
   const [index, setIndex] = useState(0);
   const [openedAt, setOpenedAt] = useState<number>();
   const [near, setNear] = useState(first);
+  const [quickPreviews, setQuickPreviews] = useState<Record<string, string | null>>({});
+  const [requested, setRequested] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState<string[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const multiple = item.photos.length > 1;
+  const photoKey = item.photos.join(',');
+  const ready = item.photos.every(id => id in quickPreviews);
+  const partial = item.photos.some(id => quickPreviews[id] === null && !loaded.includes(id));
+
   useEffect(() => {
     const element = carousel.current;
     if (near || !element) return;
@@ -169,17 +177,68 @@ function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, [near]);
+
+  useEffect(() => {
+    if (!near || !multiple) return;
+    const controller = new AbortController();
+    const urls: string[] = [];
+    let disposed = false;
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    const requests = photoKey.split(',').map(async id => {
+      try {
+        const response = await fetch(photoUrl(id, 'thumbnail'), {
+          cache: 'no-store', credentials: 'same-origin', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Photo thumbnail unavailable');
+        const blob = await response.blob();
+        if (disposed) return;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        const photo = new Image();
+        photo.src = url;
+        await photo.decode();
+        if (!disposed) setQuickPreviews(current => ({ ...current, [id]: url }));
+      } catch {
+        if (!disposed) setQuickPreviews(current => ({ ...current, [id]: null }));
+      }
+    });
+    void Promise.all(requests).finally(() => clearTimeout(timeout));
+    return () => {
+      disposed = true;
+      clearTimeout(timeout);
+      controller.abort();
+      urls.forEach(url => URL.revokeObjectURL(url));
+    };
+  }, [near, multiple, photoKey, attempt]);
+
+  useEffect(() => {
+    if (!multiple || !ready) return;
+    const ids = photoKey.split(',');
+    const nearby = ids.slice(Math.max(0, index - 1), index + 2);
+    setRequested(current => {
+      const missing = nearby.filter(id => !current.includes(id));
+      return missing.length ? [...current, ...missing] : current;
+    });
+  }, [multiple, ready, photoKey, index]);
+
   const slides = item.photos.map((id, position) => (
     <button className="memory-cover" key={id} type="button" tabIndex={position === index ? 0 : -1}
+      disabled={multiple && !ready}
       onClick={() => setOpenedAt(position)}
       aria-label={multiple ? `Открыть фото ${position + 1} из ${item.photos.length}: ${item.title}` : 'Открыть фотографии: ' + item.title}>
-      {(!multiple || near) && <img src={photoUrl(id, 'card')} alt="" loading={multiple || first ? 'eager' : 'lazy'}
+      {!multiple && <img src={photoUrl(id, 'card')} alt="" loading={first ? 'eager' : 'lazy'}
         fetchPriority={first && position === 0 ? 'high' : undefined} decoding="async" draggable={false} />}
+      {multiple && !loaded.includes(id) && quickPreviews[id] && <img className="memory-thumbnail"
+        src={quickPreviews[id]} alt="" draggable={false} />}
+      {multiple && requested.includes(id) && <img className="memory-detail-preview" hidden={!loaded.includes(id)}
+        src={photoUrl(id, 'card')} alt="" decoding="async" draggable={false}
+        onLoad={() => setLoaded(current => current.includes(id) ? current : [...current, id])} />}
+      {multiple && quickPreviews[id] === null && !loaded.includes(id) && <span className="sub">Превью недоступно</span>}
     </button>
   ));
   return <>
     {multiple ? <div className="memory-carousel" ref={carousel} role="group" aria-label={'Фотографии: ' + item.title}>
-      <div className="memory-track" ref={track} onScroll={event => {
+      <div className="memory-track" data-preparing={!ready} ref={track} onScroll={event => {
         const { scrollLeft, clientWidth } = event.currentTarget;
         if (clientWidth) setIndex(Math.max(0, Math.min(item.photos.length - 1, Math.round(scrollLeft / clientWidth))));
       }}>
@@ -188,6 +247,7 @@ function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
       <div className="memory-dots">
         {item.photos.map((id, position) => (
           <button key={id} type="button" aria-label={`Показать фото ${position + 1} из ${item.photos.length}`}
+            disabled={!ready}
             aria-current={index === position ? 'true' : undefined}
             onClick={() => {
               const element = track.current;
@@ -195,17 +255,26 @@ function MemoryPhotos({ item, first }: { item: Memory; first: boolean }) {
             }} />
         ))}
       </div>
+      {near && !ready && <p className="sub memory-photo-status" role="status">Загружаем фотографии…</p>}
+      {ready && partial && <button type="button" className="tiny memory-photo-status" onClick={() => {
+        setQuickPreviews({});
+        setRequested(current => current.filter(id => loaded.includes(id)));
+        setAttempt(current => current + 1);
+      }}>Повторить загрузку превью</button>}
     </div> : slides}
-    {openedAt !== undefined && <Gallery item={item} startAt={openedAt} close={() => setOpenedAt(undefined)} />}
+    {openedAt !== undefined && <Gallery item={item} thumbnails={quickPreviews}
+      startAt={openedAt} close={() => setOpenedAt(undefined)} />}
   </>;
 }
 
-function Gallery({ item, startAt, close }: { item: Memory; startAt: number; close: () => void }) {
+function Gallery({ item, thumbnails, startAt, close }: {
+  item: Memory; thumbnails: Record<string, string | null>; startAt: number; close: () => void;
+}) {
   const [index, setIndex] = useState(startAt);
   const id = item.photos[index];
   const switchPhoto = (change: number) => setIndex(current => Math.min(item.photos.length - 1, Math.max(0, current + change)));
   return <Sheet title={item.title} close={close} fullscreen>
-    {id && <PhotoViewer key={id} src={photoUrl(id, 'original')} previewSrc={photoUrl(id, 'card')}
+    {id && <PhotoViewer key={id} src={photoUrl(id, 'original')} previewSrc={thumbnails[id] ?? photoUrl(id, 'card')}
       alt={`Фотография ${index + 1}`} onSwipe={switchPhoto} />}
     {item.photos.length > 1 && <div className="row gallery-controls">
       <button type="button" className="icon-btn" disabled={index === 0} onClick={() => switchPhoto(-1)} aria-label="Предыдущая фотография">‹</button>

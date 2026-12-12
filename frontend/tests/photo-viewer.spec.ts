@@ -47,6 +47,9 @@ test('previews retain the image proportions and the viewer zooms without changin
     if (++attempts === 2) await route.fulfill({ status: 503, json: { message: 'Не удалось сохранить фото. Попробуйте ещё раз.' } });
     else await route.continue();
   });
+  let releaseDetails!: () => void;
+  const heldDetails = new Promise<void>(resolve => { releaseDetails = resolve; });
+  await page.route('**/preview', async route => { await heldDetails; await route.continue(); });
   const save = editor.getByRole('button', { name: 'Сохранить момент' });
   await save.tap();
   await expect(editor.getByRole('alert')).toContainText('Фото 2 (tall.png)', { timeout: 15_000 });
@@ -56,14 +59,14 @@ test('previews retain the image proportions and the viewer zooms without changin
 
   const carousel = page.getByRole('group', { name: 'Фотографии: Четыре кадра' });
   const track = carousel.locator('.memory-track');
-  await expect.poll(() => track.locator('img').evaluateAll(nodes => nodes.map(node => (node as HTMLImageElement).naturalWidth)), {
+  await expect.poll(() => track.locator('.memory-thumbnail').evaluateAll(nodes => nodes.map(node => (node as HTMLImageElement).naturalWidth)), {
     timeout: 12_000,
-  }).toEqual([1280, 640, 320, 500]);
+  }).toEqual([400, 200, 400, 400]);
   const firstDot = carousel.getByRole('button', { name: 'Показать фото 1 из 4' });
   const secondDot = carousel.getByRole('button', { name: 'Показать фото 2 из 4' });
   const cover = carousel.getByRole('button', { name: 'Открыть фото 1 из 4: Четыре кадра' });
-  const coverImage = cover.locator('img');
-  await expect.poll(() => coverImage.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([1280, 640]);
+  const coverImage = cover.locator('.memory-thumbnail');
+  await expect.poll(() => coverImage.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([400, 200]);
   await expect(coverImage).toHaveCSS('object-fit', 'contain');
   const carouselHeight = await track.evaluate(element => element.clientHeight);
   await expect(firstDot).toHaveAttribute('aria-current', 'true');
@@ -90,10 +93,11 @@ test('previews retain the image proportions and the viewer zooms without changin
   await expect(page.getByRole('dialog')).toHaveCount(0);
   const secondCover = carousel.getByRole('button', { name: 'Открыть фото 2 из 4: Четыре кадра' });
   await expect(secondCover).toBeInViewport({ ratio: .95 });
-  const secondPreview = secondCover.locator('img');
-  await expect.poll(() => secondPreview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([640, 1280]);
+  const secondPreview = secondCover.locator('.memory-thumbnail');
+  await expect.poll(() => secondPreview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight]), { timeout: 12_000 }).toEqual([200, 400]);
   await expect(secondPreview).toHaveCSS('object-fit', 'contain');
-  const original = (await secondPreview.evaluate((image: HTMLImageElement) => image.src)).replace(/\/preview$/, '');
+  const fullPreview = secondCover.locator('.memory-detail-preview');
+  const original = (await fullPreview.evaluate((image: HTMLImageElement) => image.src)).replace(/\/preview$/, '');
   let releaseOriginal!: () => void;
   const pendingOriginal = new Promise<void>(resolve => { releaseOriginal = resolve; });
   await page.route(original, async route => { await pendingOriginal; await route.continue(); });
@@ -102,12 +106,15 @@ test('previews retain the image proportions and the viewer zooms without changin
     await secondCover.tap();
     const fallback = gallery.locator('.gallery-preview');
     await expect(fallback).toBeVisible();
-    await expect.poll(() => fallback.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(640);
+    await expect.poll(() => fallback.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(200);
+    await expect(fallback).toHaveAttribute('src', (await secondPreview.getAttribute('src'))!);
     await expect(gallery.getByRole('button', { name: 'Приблизить фото' })).toBeDisabled();
-  } finally { releaseOriginal(); }
+  } finally { releaseOriginal(); releaseDetails(); }
   await expect(gallery.getByRole('img', { name: 'Фотография 2' })).toBeVisible();
   await gallery.getByRole('button', { name: 'Закрыть' }).tap();
   await expect(gallery).toHaveCount(0);
+  await expect(fullPreview).toBeVisible();
+  await expect.poll(() => fullPreview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([640, 1280]);
   await expect(secondDot).toHaveAttribute('aria-current', 'true');
   await firstDot.tap();
   await expect.poll(() => track.evaluate(element => element.scrollLeft)).toBeLessThan(2);

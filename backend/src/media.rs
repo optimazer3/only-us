@@ -270,7 +270,11 @@ async fn original(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    photo(state, auth, id, "image.jpg").await
+    visible_media(&state, &auth, id).await?;
+    let bytes = fs::read(state.media.directory(id).join("image.jpg"))
+        .await
+        .map_err(photo_read_error)?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
 }
 
 async fn thumbnail(
@@ -278,20 +282,61 @@ async fn thumbnail(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    photo(state, auth, id, "thumb.jpg").await
-}
-
-async fn photo(
-    state: AppState,
-    auth: Auth,
-    id: Uuid,
-    file: &str,
-) -> ApiResult<([(header::HeaderName, &'static str); 1], Vec<u8>)> {
-    visible_media(&state, &auth, id).await?;
-    let bytes = fs::read(state.media.directory(id).join(file))
+    let (width, height) = visible_media(&state, &auth, id).await?;
+    let bytes = fs::read(state.media.directory(id).join("thumb.jpg"))
         .await
         .map_err(photo_read_error)?;
+    let bytes = restore_thumbnail_proportions(bytes, width as u32, height as u32).await?;
     Ok(([(header::CONTENT_TYPE, "image/jpeg")], bytes))
+}
+
+async fn restore_thumbnail_proportions(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> ApiResult<Vec<u8>> {
+    let edge = width.max(height);
+    let target = (
+        ((400 * width + edge / 2) / edge).max(1),
+        ((400 * height + edge / 2) / edge).max(1),
+    );
+    if target == (400, 400) {
+        return Ok(bytes);
+    }
+    let dimensions = ImageReader::with_format(Cursor::new(&bytes), ImageFormat::Jpeg)
+        .into_dimensions()
+        .map_err(|_| ApiError::internal())?;
+    if dimensions != (400, 400) {
+        return Ok(bytes);
+    }
+    // Older releases resized thumbnail pixels to a square. Correct the existing small JPEG,
+    // without waiting for the original or the full-size preview.
+    tokio::task::spawn_blocking(move || {
+        let thumb = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
+            .map_err(|_| ApiError::internal())?
+            .resize_exact(target.0, target.1, image::imageops::FilterType::Triangle)
+            .into_rgb8();
+        let mut corrected = Vec::new();
+        JpegEncoder::new_with_quality(&mut corrected, 83)
+            .encode_image(&thumb)
+            .map_err(|_| ApiError::internal())?;
+        Ok(corrected)
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn old_square_thumbnail_retains_the_original_aspect() {
+    let thumb = image::RgbImage::new(400, 400);
+    let mut bytes = Vec::new();
+    JpegEncoder::new(&mut bytes).encode_image(&thumb).unwrap();
+    let corrected = restore_thumbnail_proportions(bytes, 800, 1600)
+        .await
+        .unwrap();
+    let image = image::load_from_memory(&corrected).unwrap();
+    assert_eq!((image.width(), image.height()), (200, 400));
 }
 
 async fn visible_media(state: &AppState, auth: &Auth, id: Uuid) -> ApiResult<(i32, i32)> {

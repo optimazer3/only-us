@@ -56,9 +56,10 @@ export function Avatar({ name, partner = false, media }: { name: string; partner
   </>;
 }
 
-export function photoUrl(id: string, variant: 'small' | 'card' | 'original' = 'small') {
+export function photoUrl(id: string, variant: 'small' | 'card' | 'thumbnail' | 'original' = 'small') {
   const path = '/api/v1/media/' + encodeURIComponent(id);
   if (variant === 'original') return path;
+  if (variant === 'thumbnail') return path + '/thumb';
   return path + (variant === 'card' ? '/preview' : '/preview?small=true');
 }
 
