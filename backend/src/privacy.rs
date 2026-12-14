@@ -43,7 +43,10 @@ async fn export(State(state): State<AppState>, auth: Auth) -> ApiResult<Response
                     FROM memory_comments c WHERE c.memory_id=m.id AND c.couple_id=$2), '[]'::jsonb)))
                 FROM memories m WHERE m.couple_id=$2), '[]'::jsonb),
             'chat', coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'mine',c.author_id=$1,
-                'body',c.body,'created_at',c.created_at,'media_url',CASE
+                'body',c.body,'created_at',c.created_at,'reply_id',c.reply_id,'reactions',
+                coalesce((SELECT jsonb_agg(jsonb_build_object('mine',r.user_id=$1,'reaction',r.reaction))
+                    FROM chat_reactions r WHERE r.message_id=c.id), '[]'::jsonb),
+                'media_url',CASE
                     WHEN m.kind='photo' THEN '/api/v1/media/' || m.id::text
                     WHEN m.id IS NOT NULL THEN '/api/v1/chat/videos/' || m.id::text END) ORDER BY c.sequence)
                 FROM chat_messages c LEFT JOIN media m ON m.id=c.media_id WHERE c.couple_id=$2), '[]'::jsonb),

@@ -284,6 +284,7 @@ impl Job {
         let route = match self.kind.as_str() {
             "letter" => format!("/together?letter={}", self.entity_id),
             "memory" => format!("/history?memory={}#linked-memory", self.entity_id),
+            "chat" => "/chat".into(),
             "meeting" => "/plans".into(),
             "question" => "/together#question".into(),
             "ritual" => "/together#ritual".into(),
@@ -312,6 +313,7 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
           coalesce(p.enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND n.read_at IS NULL AND (
             CASE n.kind WHEN 'letter' THEN p.letters AND EXISTS (SELECT 1 FROM letters l WHERE l.id=n.entity_id)
             WHEN 'memory' THEN p.memories AND EXISTS (SELECT 1 FROM memories m WHERE m.id=n.entity_id AND m.couple_id=n.couple_id)
+            WHEN 'chat' THEN EXISTS (SELECT 1 FROM chat_messages c WHERE c.id=n.entity_id AND c.couple_id=n.couple_id AND c.recipient_id=n.user_id)
             WHEN 'touch_wait' THEN p.touch AND EXISTS (SELECT 1 FROM touch_rounds r
               WHERE r.id=n.entity_id AND r.status='waiting' AND r.initiated_at+interval '6 hours'>now())
             WHEN 'touch_match' THEN p.touch
@@ -510,6 +512,28 @@ mod tests {
         );
         sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
             .bind(job.notice_id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let message = checked(
+            &app,
+            "POST",
+            "/chat/messages",
+            Some(json!({"body":"Личный текст чата"})),
+            &first,
+        )
+        .await;
+        let chat = next_job(&db).await.unwrap().unwrap();
+        assert!(chat.allowed);
+        assert_eq!(chat.entity_id.to_string(), message["id"].as_str().unwrap());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&chat.payload()).unwrap(),
+            json!({"route":"/chat","id":chat.notice_id,"kind":"chat","lead_minutes":null})
+        );
+        assert!(next_job(&db).await.unwrap().is_none());
+        sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
+            .bind(chat.notice_id)
             .execute(&db)
             .await
             .unwrap();

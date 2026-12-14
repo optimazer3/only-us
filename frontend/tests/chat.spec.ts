@@ -46,6 +46,9 @@ test('paired messages arrive live and photo and video attachments stay private',
     await expect(openPhoto.locator('img')).toHaveJSProperty('naturalWidth', 64);
     await openPhoto.tap();
     await expect(partner.getByRole('dialog')).toBeVisible();
+    const frame = await partner.locator('.photo-viewport').boundingBox();
+    expect(frame?.x).toBe(0);
+    expect(frame?.width).toBe(390);
     await partner.getByRole('button', { name: 'Закрыть' }).tap();
 
     await picker.setInputFiles(sample);
@@ -72,6 +75,32 @@ test('paired messages arrive live and photo and video attachments stay private',
     await expect(partner.getByText('Ты на связи?')).toBeVisible();
     await expect(partner.getByRole('textbox', { name: 'Сообщение' })).toBeInViewport();
 
+    const incoming = partner.getByRole('article', { name: /Сообщение от/ }).filter({ hasText: 'Ты на связи?' });
+    await incoming.getByRole('button', { name: 'Выбрать реакцию' }).tap();
+    await partner.getByRole('button', { name: 'Сердце', exact: true }).tap();
+    await expect(page.getByRole('article', { name: 'Ваше сообщение' }).filter({ hasText: 'Ты на связи?' })).toContainText('❤️');
+    if (browserName === 'chromium') {
+      await incoming.scrollIntoViewIfNeeded();
+      const box = (await incoming.boundingBox())!;
+      const cdp = await partner.context().newCDPSession(partner);
+      try {
+        const x = Math.round(box.x + 14);
+        const y = Math.round(box.y + 13);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 72, y }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } finally { await cdp.detach(); }
+    } else await incoming.getByRole('button', { name: 'Ответить', exact: true }).tap();
+    await expect(partner.locator('.chat-reply-draft')).toContainText('Ты на связи?');
+    await partner.getByRole('textbox', { name: 'Сообщение' }).fill('Отвечаю на сообщение');
+    const [replyResponse] = await Promise.all([
+      partner.waitForResponse(item => item.url().endsWith('/chat/messages') && item.request().method() === 'POST', { timeout: 8000 }),
+      partner.getByRole('button', { name: 'Отправить сообщение' }).tap(),
+    ]);
+    expect(replyResponse.ok()).toBe(true);
+    await expect(page.getByRole('article', { name: /Сообщение от/ }).filter({ hasText: 'Отвечаю на сообщение' }).locator('.chat-quote'))
+      .toContainText('Ты на связи?');
+
     const me = await (await page.request.get('/api/v1/me')).json();
     const headers = { Origin: new URL(page.url()).origin, 'X-CSRF-Token': me.csrf_token };
     for (let index = 1; index <= 31; index++) {
@@ -86,6 +115,7 @@ test('paired messages arrive live and photo and video attachments stay private',
     await region.evaluate(element => { element.scrollTop = 0; });
     const firstVisible = partner.getByText('Проверка прокрутки 2', { exact: true });
     await expect(firstVisible).toBeInViewport();
+    await partner.getByRole('textbox', { name: 'Сообщение' }).blur();
     const before = (await firstVisible.boundingBox())!.y;
     await partner.getByRole('button', { name: 'Предыдущие сообщения' }).tap();
     await expect(partner.getByText('Проверка прокрутки 1', { exact: true })).toBeAttached();
@@ -111,7 +141,8 @@ test('glass indicator stretches under a drag and switches only on release', asyn
   const profile = nav.getByRole('link', { name: 'Профиль' });
   const from = (await chat.boundingBox())!;
   const to = (await profile.boundingBox())!;
-  expect(Math.abs(from.x + from.width / 2 - 160)).toBeLessThan(2);
+  const widths = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getBoundingClientRect().width));
+  expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(1);
   const width = (await indicator.boundingBox())!.width;
   const y = Math.round(from.y + from.height / 2);
   const start = Math.round(from.x + from.width / 2);
@@ -142,4 +173,18 @@ test('glass indicator stretches under a drag and switches only on release', asyn
   await expect(page).toHaveURL(/\/profile$/);
   await chat.tap();
   await expect(page).toHaveURL(/\/chat$/);
+});
+
+test('composer sits directly above the visible keyboard edge', async ({ page }) => {
+  await login(page, 'mvp-first');
+  await page.getByRole('textbox', { name: 'Сообщение' }).focus();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperties(viewport, { height: { value: 390 }, offsetTop: { value: 35 } });
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  await expect(page.locator('.tab-layout')).toHaveAttribute('data-chat-keyboard', '');
+  const composer = (await page.locator('.chat-composer').boundingBox())!;
+  expect(Math.abs(composer.y + composer.height - 419)).toBeLessThan(2);
+  await expect(page.getByRole('navigation')).toBeHidden();
 });

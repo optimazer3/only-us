@@ -9,6 +9,7 @@ const notificationBodies = new Map([
   ['touch_match', 'Ваши руки встретились.'],
   ['letter', 'Для тебя оставили письмо.'],
   ['memory', 'В вашем фотодневнике новый момент.'],
+  ['chat', 'Партнёр написал тебе в чате.'],
   ['question', 'Вы оба ответили. Теперь можно прочитать ответы друг друга.'],
   ['ritual', 'Выборы сделаны. Посмотри, совпали ли они.'],
 ]);
@@ -54,7 +55,7 @@ self.addEventListener('push', event => {
   try {
     const data = event.data?.json();
     const url = new URL(data?.route ?? '/', self.location.origin);
-    if (url.origin === self.location.origin && ['/together', '/plans', '/history'].includes(url.pathname)) route = url.pathname + url.search + url.hash;
+    if (url.origin === self.location.origin && ['/together', '/plans', '/history', '/chat'].includes(url.pathname)) route = url.pathname + url.search + url.hash;
     if (typeof data?.id === 'string') tag += '-' + data.id;
     if (data?.kind === 'meeting') {
       const lead = meetingLeads.get(data.lead_minutes);
@@ -77,6 +78,11 @@ self.addEventListener('notificationclick', event => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = clients.find(client => new URL(client.url).origin === self.location.origin);
     if (existing) {
+      if (target.pathname === '/chat') {
+        if (new URL(existing.url).pathname === '/chat') { await existing.focus(); return; }
+        const chat = await existing.navigate(target.href);
+        if (chat) { await chat.focus(); return; }
+      }
       // Focusing a running client preserves unfinished forms.
       await existing.focus();
       existing.postMessage({ type: 'notification-link', target: target.pathname + target.search + target.hash });

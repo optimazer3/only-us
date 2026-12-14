@@ -8,7 +8,7 @@ use axum::{
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -23,15 +23,24 @@ use crate::{
     api::{ApiError, ApiJson, ApiResult, AppState, Auth, Mutation},
     common::{pair_lock, partner, request_key, text},
     media::storage_error,
+    notifications::pair_event,
 };
 
 const MAX_VIDEO: usize = 64 * 1024 * 1024;
 const MESSAGE_FIELDS: &str =
-    "c.id,c.author_id=$2 AS mine,c.body,c.media_id,m.kind AS media_kind,c.created_at";
+    "c.id,c.author_id=$2 AS mine,c.body,c.media_id,m.kind AS media_kind,c.created_at,
+     CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('id',q.id,'mine',q.author_id=$2,
+       'body',left(q.body,140),'media_kind',qm.kind) END AS reply,
+     (SELECT reaction FROM chat_reactions WHERE message_id=c.id AND user_id=$2) AS my_reaction,
+     (SELECT reaction FROM chat_reactions WHERE message_id=c.id AND user_id<>$2) AS partner_reaction";
+const MESSAGE_SOURCE: &str = "chat_messages c LEFT JOIN media m ON m.id=c.media_id
+    LEFT JOIN chat_messages q ON (q.couple_id,q.id)=(c.couple_id,c.reply_id)
+    LEFT JOIN media qm ON qm.id=q.media_id";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/chat/messages", get(list).post(send))
+        .route("/chat/messages/{id}/reaction", put(react))
         .route(
             "/chat/videos",
             post(upload_video).layer(DefaultBodyLimit::max(MAX_VIDEO + 64 * 1024)),
@@ -47,6 +56,9 @@ struct Message {
     media_id: Option<Uuid>,
     media_kind: Option<String>,
     created_at: DateTime<Utc>,
+    reply: Option<serde_json::Value>,
+    my_reaction: Option<String>,
+    partner_reaction: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +70,7 @@ struct Page {
 struct Input {
     body: String,
     media_id: Option<Uuid>,
+    reply_id: Option<Uuid>,
 }
 
 async fn list(
@@ -66,7 +79,7 @@ async fn list(
     Query(page): Query<Page>,
 ) -> ApiResult<Json<Vec<Message>>> {
     let query = format!(
-        "SELECT {MESSAGE_FIELDS} FROM chat_messages c LEFT JOIN media m ON m.id=c.media_id
+        "SELECT {MESSAGE_FIELDS} FROM {MESSAGE_SOURCE}
          WHERE c.couple_id=$1 AND ($3::uuid IS NULL OR c.sequence <
              (SELECT sequence FROM chat_messages WHERE id=$3 AND couple_id=$1))
          ORDER BY c.sequence DESC LIMIT 30"
@@ -91,7 +104,7 @@ async fn send(
     let mut tx = state.db.begin().await?;
     pair_lock(&mut tx, auth.couple_id).await?;
     let query = format!(
-        "SELECT {MESSAGE_FIELDS} FROM chat_messages c LEFT JOIN media m ON m.id=c.media_id
+        "SELECT {MESSAGE_FIELDS} FROM {MESSAGE_SOURCE}
          WHERE c.couple_id=$1 AND c.author_id=$2 AND c.id=$3"
     );
     if let Some(message) = sqlx::query_as(&query)
@@ -128,8 +141,11 @@ async fn send(
             return Err(ApiError::not_found());
         }
     }
+    if let Some(reply) = input.reply_id {
+        require_message(&mut tx, &auth, reply).await?;
+    }
     let inserted = sqlx::query(
-        "INSERT INTO chat_messages (id,couple_id,author_id,recipient_id,body,media_id) VALUES ($1,$2,$3,$4,$5,$6)
+        "INSERT INTO chat_messages (id,couple_id,author_id,recipient_id,body,media_id,reply_id) VALUES ($1,$2,$3,$4,$5,$6,$7)
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(id)
@@ -138,11 +154,13 @@ async fn send(
     .bind(recipient)
     .bind(body)
     .bind(input.media_id)
+    .bind(input.reply_id)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
         return Err(ApiError::not_found());
     }
+    pair_event(&mut tx, &auth, recipient, "chat", id).await?;
     let message = sqlx::query_as(&query)
         .bind(auth.couple_id)
         .bind(auth.user_id)
@@ -154,6 +172,68 @@ async fn send(
         .realtime
         .change(auth.couple_id, "chat.updated", Some(id), None);
     Ok(Json(message))
+}
+
+async fn require_message(db: &mut sqlx::PgConnection, auth: &Auth, id: Uuid) -> ApiResult<()> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE couple_id=$1 AND id=$2)",
+    )
+    .bind(auth.couple_id)
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    if !exists {
+        return Err(ApiError::not_found());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ReactionInput {
+    reaction: Option<String>,
+}
+
+async fn react(
+    State(state): State<AppState>,
+    Mutation(auth): Mutation,
+    Path(id): Path<Uuid>,
+    ApiJson(input): ApiJson<ReactionInput>,
+) -> ApiResult<StatusCode> {
+    let mut tx = state.db.begin().await?;
+    pair_lock(&mut tx, auth.couple_id).await?;
+    require_message(&mut tx, &auth, id).await?;
+    if let Some(reaction) = input.reaction {
+        if !matches!(
+            reaction.as_str(),
+            "heart" | "love" | "hands" | "touched" | "sparkle"
+        ) {
+            return Err(ApiError::invalid("Выберите реакцию"));
+        }
+        sqlx::query(
+            "INSERT INTO chat_reactions(couple_id,message_id,user_id,reaction) VALUES($1,$2,$3,$4)
+            ON CONFLICT(message_id,user_id) DO UPDATE SET reaction=excluded.reaction",
+        )
+        .bind(auth.couple_id)
+        .bind(id)
+        .bind(auth.user_id)
+        .bind(reaction)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "DELETE FROM chat_reactions WHERE couple_id=$1 AND message_id=$2 AND user_id=$3",
+        )
+        .bind(auth.couple_id)
+        .bind(id)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    state
+        .realtime
+        .change(auth.couple_id, "chat.reaction", Some(id), None);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

@@ -572,6 +572,38 @@ async fn chat_retries_pagination_and_attachments_respect_pair_access(db: PgPool)
     assert_eq!(page.as_array().unwrap().len(), 1);
     assert_eq!(page[0]["id"], key.to_string());
 
+    let response = checked(
+        &app,
+        "POST",
+        chat,
+        Some(json!({"body":"Ответ", "reply_id":key})),
+        &second,
+    )
+    .await;
+    assert_eq!(response["reply"]["body"], original["body"]);
+    assert_eq!(
+        send(
+            &app,
+            "PUT",
+            &format!("{chat}/{key}/reaction"),
+            Some(json!({"reaction":"heart"})),
+            Some(&outsider)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+    );
+    checked(
+        &app,
+        "PUT",
+        &format!("{chat}/{key}/reaction"),
+        Some(json!({"reaction":"heart"})),
+        &second,
+    )
+    .await;
+    let history = checked(&app, "GET", chat, None, &first).await;
+    assert_eq!(history[2]["partner_reaction"], "heart");
+
     assert_eq!(
         send(
             &app,
