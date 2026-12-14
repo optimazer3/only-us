@@ -352,6 +352,7 @@ pub struct ApiError {
     message: &'static str,
     request_id: Uuid,
     version: Option<i32>,
+    retry_after: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -371,6 +372,7 @@ impl ApiError {
             message,
             request_id: Uuid::new_v4(),
             version: None,
+            retry_after: None,
         }
     }
 
@@ -440,6 +442,16 @@ impl ApiError {
         )
     }
 
+    pub fn signal_cooldown(seconds: u32) -> Self {
+        let mut error = Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "SIGNAL_COOLDOWN",
+            "Этот знак можно отправлять раз в пять минут",
+        );
+        error.retry_after = Some(seconds);
+        error
+    }
+
     pub fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -467,9 +479,10 @@ impl IntoResponse for ApiError {
         };
         let mut response = (self.status, Json(body)).into_response();
         if self.status == StatusCode::TOO_MANY_REQUESTS {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(self.retry_after.unwrap_or(60)),
+            );
         }
         response
     }

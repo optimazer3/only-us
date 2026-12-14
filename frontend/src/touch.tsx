@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Me } from './api';
 import { Icon } from './icons';
@@ -16,6 +16,25 @@ type Touch = {
 const queryKey = ['touch'];
 const sixHours = 6 * 60 * 60 * 1000;
 const withClock = (snapshot: Touch) => ({ ...snapshot, sampled: performance.now() });
+const sparkDirections = [[-30,-61], [28,-53], [58,-28], [72,11], [48,42], [20,65], [-14,56], [-51,42], [-65,13], [-58,-29], [-9,-40], [38,20]] as const;
+
+function TouchCelebration() {
+  return <svg className="touch-celebration" viewBox="0 0 400 222" aria-hidden="true">
+    <g transform="translate(202 78)">
+      <circle className="touch-flash" r="13" />
+      <circle className="touch-burst-ring" r="20" />
+      <circle className="touch-burst-ring touch-burst-echo" r="20" />
+      {sparkDirections.map(([x, y], i) => <g className="touch-burst-spark" key={x}
+        style={{ '--burst-x': x + 'px', '--burst-y': y + 'px', '--burst-delay': 1.39 + (i % 4) * .035 + 's' } as CSSProperties}>
+        {i % 3 === 0 ? <path d="M0 -5 1 -1 5 0 1 1 0 5 -1 1 -5 0 -1 -1Z" />
+          : <circle r={i % 2 === 0 ? 1.8 : 2.8} />}
+      </g>)}
+      <g className="touch-burst-spark touch-burst-heart" style={{ '--burst-x': '6px', '--burst-y': '-33px', '--burst-delay': '1.46s' } as CSSProperties}>
+        <path d="M0 5 C-9 -1 -4 -7 0 -3 C4 -7 9 -1 0 5Z" />
+      </g>
+    </g>
+  </svg>;
+}
 
 export function TouchCard({ me }: { me: Me }) {
   const client = useQueryClient();
@@ -85,6 +104,7 @@ export function TouchCard({ me }: { me: Me }) {
       : 'Одно касание вместо тысячи слов.'}</p>
     <div className={'touch-stage ' + displayState + motionClass} data-side={touch?.initiator_slot === 2 ? 'right' : 'left'} aria-hidden="true">
       <TouchArt />
+      {connected && motion === 'match' && <TouchCelebration />}
       <div className="touch-caption">{connected ? 'Даже на расстоянии — рядом' : waiting ? 'Одна рука ждёт другую' : 'Точка встречи'}</div>
     </div>
     <div className="wave-action">

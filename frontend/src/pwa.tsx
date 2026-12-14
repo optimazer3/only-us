@@ -22,7 +22,7 @@ export function PwaStatusProvider({ children }: { children: ReactNode }) {
     let active = true;
     let registration: ServiceWorkerRegistration | undefined;
     const message = (event: MessageEvent) => {
-      if (event.data?.type === 'notification-link' && /^\/(together|plans)([?#]|$)/.test(event.data.target)) {
+      if (event.data?.type === 'notification-link' && /^\/(together|plans|history)([?#]|$)/.test(event.data.target)) {
         setDestination(event.data.target);
       }
     };

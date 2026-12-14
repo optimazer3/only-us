@@ -5,11 +5,11 @@ import { Failure, Pending, Sheet, field, submitForm } from './components';
 import { meQuery } from './data';
 
 type Preferences = {
-  enabled: boolean; signals: boolean; touch: boolean; letters: boolean; daily: boolean; meetings: boolean;
+  enabled: boolean; signals: boolean; touch: boolean; letters: boolean; daily: boolean; meetings: boolean; memories: boolean;
   meeting_minutes: number;
 };
 type PushSettings = { public_key: string | null; device_registered: boolean; preferences: Preferences };
-const categories = { signals: 'Объятия и «Скучаю»', touch: 'Касания', letters: 'Послания', daily: 'Вопрос и ритуал дня', meetings: 'Встречи' };
+const categories = { signals: 'Объятия и «Скучаю»', touch: 'Касания', letters: 'Послания', memories: 'Фотодневник', daily: 'Вопрос и ритуал дня', meetings: 'Встречи' };
 const settingsKey = ['push-settings'];
 
 function keyBytes(key: string) {
@@ -78,7 +78,7 @@ function PushForm({ me }: { me: Me }) {
     <form className="form" key={JSON.stringify(preferences)} onSubmit={submitForm(data => {
       save.mutate({
         enabled: data.has('enabled'), signals: data.has('signals'), touch: data.has('touch'), letters: data.has('letters'),
-        daily: data.has('daily'), meetings: data.has('meetings'),
+        daily: data.has('daily'), meetings: data.has('meetings'), memories: data.has('memories'),
         meeting_minutes: Number(field(data, 'meeting_minutes')),
       });
     })}>

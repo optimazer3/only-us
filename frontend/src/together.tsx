@@ -2,14 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
-import { api, type Me } from './api';
+import { api, ApiError, type Me } from './api';
 import { Failure, Heading, Pending, Sheet, field, submitForm } from './components';
 import { coupleQuery } from './data';
 import { Icon } from './icons';
 import { playSignalSound, prepareSignalSound, type Signal } from './signal-sound';
 import { TouchCard } from './touch';
 
-type Mood = { mine: boolean; mood: string; note: string };
+type Mood = { mine: boolean; mood: string; note: string; shared_at: string };
+type SignalCooldowns = { hug: string | null; miss: string | null; server_now: string };
+type SentSignal = { next_at: string; server_now: string };
 type Question = { local_date: string; prompt: string; mine: string | null; other: string | null; locked: boolean };
 type Ritual = { local_date: string; mine: string | null; mine_text: string | null; other_text: string | null; result: 'match' | 'different' | null };
 type Letter = { id: string; mine: boolean; body: string | null; created_at: string; sent_at: string | null; opened_at: string | null };
@@ -19,6 +21,9 @@ const shortTime = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle
 const questionKey = ['question'];
 const moodKey = ['moods'];
 const letterKey = ['letters'];
+const signalCooldownKey = ['signal-cooldowns'];
+const signalTime = (next: string | null, now: string) => next ? Math.max(0, Date.parse(next) - Date.parse(now)) : 0;
+const waitLabel = (seconds: number) => `Через ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 function refreshLetters(client: QueryClient) {
   void client.invalidateQueries({ queryKey: letterKey });
@@ -28,6 +33,34 @@ function refreshLetters(client: QueryClient) {
 export function SignalActions({ me, quick = false, compact = false }: { me: Me; quick?: boolean; compact?: boolean }) {
   const client = useQueryClient();
   const keys = useRef<Partial<Record<Signal, string>>>({});
+  const [, updateClock] = useState(0);
+  const cooldown = useQuery({
+    queryKey: signalCooldownKey,
+    queryFn: async ({ signal }) => {
+      const { hug, miss, server_now } = await api<SignalCooldowns>('/signals/cooldowns', { signal });
+      const now = performance.now();
+      return { hug: now + signalTime(hug, server_now), miss: now + signalTime(miss, server_now) };
+    },
+  });
+  const now = performance.now();
+  const wait = {
+    hug: Math.ceil(Math.max(0, (cooldown.data?.hug ?? 0) - now) / 1000),
+    miss: Math.ceil(Math.max(0, (cooldown.data?.miss ?? 0) - now) / 1000),
+  };
+  const waiting = Boolean(wait.hug || wait.miss);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => updateClock(value => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+
+  async function rememberCooldown(kind: Signal, duration: number) {
+    const until = performance.now() + duration;
+    await client.cancelQueries({ queryKey: signalCooldownKey });
+    client.setQueryData(signalCooldownKey, (previous: Record<Signal, number> | undefined) => ({
+      hug: 0, miss: 0, ...previous, [kind]: until,
+    }));
+  }
   const [sent, setSent] = useState<{ kind: Signal; token: number }>();
   useEffect(() => {
     if (!sent) return;
@@ -37,15 +70,22 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
   const [quickAction, setQuickAction] = useState<'letter' | 'mood'>();
   const closeQuickAction = () => setQuickAction(undefined);
   const send = useMutation({
-    mutationFn: (kind: Signal) => api('/signals', {
+    mutationFn: (kind: Signal) => api<SentSignal>('/signals', {
       method: 'POST', csrf: me.csrf_token, body: { kind }, requestKey: (keys.current[kind] ??= crypto.randomUUID()),
     }),
-    onSuccess: (_, kind) => {
+    onSuccess: (result, kind) => {
       delete keys.current[kind];
+      void rememberCooldown(kind, signalTime(result.next_at, result.server_now));
       setSent({ kind, token: performance.now() });
       navigator.vibrate?.(24);
       playSignalSound(kind);
       void client.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (error, kind) => {
+      if (error instanceof ApiError && error.status === 429 && error.retryAfter) {
+        delete keys.current[kind];
+        void rememberCooldown(kind, error.retryAfter * 1000);
+      }
     },
   });
   function sendSignal(kind: Signal) {
@@ -53,13 +93,14 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
     send.mutate(kind);
   }
   return <section className={compact ? 'hero-signal' : 'signal-actions'}>
-    {compact ? <button type="button" className="icon-btn" aria-label="Обнять партнёра"
-      disabled={send.isPending} onClick={() => sendSignal('hug')}><Icon name="heart" /></button> : <div className="tiles">
-      <button type="button" className="tile" disabled={send.isPending} onClick={() => sendSignal('hug')}>
-        <Icon name="heart" /><strong>Обнять</strong><span>Чуть теплее на расстоянии</span>
+    {compact ? <button type="button" className="icon-btn" aria-label={wait.hug ? 'Обнять партнёра. ' + waitLabel(wait.hug) : 'Обнять партнёра'}
+      title={wait.hug ? waitLabel(wait.hug) : undefined}
+      disabled={send.isPending || !!wait.hug} onClick={() => sendSignal('hug')}><Icon name="heart" /></button> : <div className="tiles">
+      <button type="button" className="tile" disabled={send.isPending || !!wait.hug} onClick={() => sendSignal('hug')}>
+        <Icon name="heart" /><strong>Обнять</strong><span>{wait.hug ? waitLabel(wait.hug) : 'Чуть теплее на расстоянии'}</span>
       </button>
-      <button type="button" className="tile" disabled={send.isPending} onClick={() => sendSignal('miss')}>
-        <Icon name="moon" /><strong>Скучаю</strong><span>Дать знать, что думаешь</span>
+      <button type="button" className="tile" disabled={send.isPending || !!wait.miss} onClick={() => sendSignal('miss')}>
+        <Icon name="moon" /><strong>Скучаю</strong><span>{wait.miss ? waitLabel(wait.miss) : 'Дать знать, что думаешь'}</span>
       </button>
       {quick && <>
         <button className="tile" type="button" onClick={() => setQuickAction('letter')}><Icon name="letter" /><strong>Послание</strong></button>
@@ -72,7 +113,8 @@ export function SignalActions({ me, quick = false, compact = false }: { me: Me; 
       <div className="signal-emblem" aria-hidden="true"><Icon name={sent.kind === 'hug' ? 'heart' : 'moon'} /></div>
       <strong>{sent.kind === 'hug' ? 'Объятие отправлено' : 'Сигнал «Скучаю» отправлен'}</strong>
     </div>, document.body, sent.token)}
-    {send.error && (compact ? <span className="sub hero-signal-error" role="status">Не отправлено</span> : <Failure error={send.error} />)}
+    {send.error && !(send.error instanceof ApiError && send.error.retryAfter)
+      && (compact ? <span className="sub hero-signal-error" role="status">Не отправлено</span> : <Failure error={send.error} />)}
   </section>;
 }
 
@@ -158,7 +200,10 @@ function MoodCard({ me }: { me: Me }) {
     {query.isPending && <Pending />}
     {query.error && <Failure error={query.error} retry={query.refetch} />}
     {query.data?.map(mood => <div className="answer" key={String(mood.mine)}>
-      <small>{mood.mine ? 'У тебя' : 'У партнёра'}</small>
+      <div className="row mood-stamp">
+        <small>{mood.mine ? 'У тебя' : 'У партнёра'}</small>
+        <time className="sub" dateTime={mood.shared_at}>{shortTime.format(new Date(mood.shared_at))}</time>
+      </div>
       <p>{moods[mood.mood as keyof typeof moods]}</p>
       {mood.note && <p className="sub">{mood.note}</p>}
     </div>)}
@@ -211,8 +256,14 @@ function Letters({ me }: { me: Me }) {
   const linked = params.get('letter');
   const [selected, setSelected] = useState<string | null | undefined>();
   const [editing, setEditing] = useState(params.get('compose') === '1');
+  const [revealing, setRevealing] = useState<string>();
   const active = selected === undefined ? linked : selected;
-  const close = () => { setSelected(null); setEditing(false); };
+  const close = () => { setSelected(null); setEditing(false); setRevealing(undefined); };
+  useEffect(() => {
+    if (!revealing) return;
+    const timer = setTimeout(() => setRevealing(undefined), 1150);
+    return () => clearTimeout(timer);
+  }, [revealing]);
   const query = useQuery({ queryKey: letterKey, queryFn: ({ signal }) => api<Letter[]>('/letters', { signal }) });
   const detail = useQuery({
     queryKey: [...letterKey, active], queryFn: ({ signal }) => api<Letter>('/letters/' + encodeURIComponent(active!), { signal }),
@@ -220,7 +271,11 @@ function Letters({ me }: { me: Me }) {
   });
   const open = useMutation({
     mutationFn: (id: string) => api<Letter>('/letters/' + id + '/open', { method: 'POST', csrf: me.csrf_token }),
-    onSuccess: (letter) => { client.setQueryData([...letterKey, letter.id], letter); refreshLetters(client); },
+    onSuccess: letter => {
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setRevealing(letter.id);
+      client.setQueryData([...letterKey, letter.id], letter);
+      refreshLetters(client);
+    },
   });
   const remove = useMutation({
     mutationFn: (id: string) => api('/letters/' + id, { method: 'DELETE', csrf: me.csrf_token }),
@@ -245,10 +300,18 @@ function Letters({ me }: { me: Me }) {
       : active && <Sheet title="Послание" close={close}>
         {detail.isPending && <Pending />}
         {detail.error && <Failure error={detail.error} retry={detail.refetch} />}
-        {detail.data && (detail.data.body === null ?
+        {detail.data && (detail.data.body === null || revealing === active ?
           <div className="sealed-letter">
-            <Icon name="letter" />
-            <button type="button" className="primary" disabled={open.isPending} onClick={() => open.mutate(active)}>Открыть послание</button>
+            <div className="letter-envelope" data-opening={revealing === active} aria-hidden="true">
+              <span className="envelope-paper"><Icon name="heart" /></span>
+              <span className="envelope-pocket" />
+              <span className="envelope-flap" />
+              <span className="envelope-seal"><Icon name="heart" /></span>
+              <span className="envelope-spark spark-left"><Icon name="spark" /></span>
+              <span className="envelope-spark spark-right"><Icon name="spark" /></span>
+            </div>
+            <button type="button" className="primary" disabled={open.isPending || revealing === active}
+              data-opening={revealing === active} onClick={() => open.mutate(active)}>Открыть послание</button>
           </div> : <p className="letter-body">{detail.data.body}</p>)}
         {open.error && <Failure error={open.error} />}
         {remove.error && <Failure error={remove.error} />}

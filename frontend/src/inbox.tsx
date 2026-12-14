@@ -15,6 +15,7 @@ const titles: Record<string, [string, IconName]> = {
   hug: ['Объятие', 'heart'], miss: ['Скучаю', 'moon'], touch_wait: ['Приглашение к касанию', 'spark'],
   touch_match: ['Ваши руки встретились', 'spark'], question: ['Ответы на вопрос открыты', 'heart'],
   ritual: ['Ритуал дня готов', 'spark'], letter: ['Послание', 'letter'], meeting: ['Скоро встреча', 'calendar'],
+  memory: ['Новый момент в фотодневнике', 'photo'],
 };
 
 function useInbox(filter: Filter) {
@@ -37,7 +38,8 @@ function NoticeRow({ event, onOpen }: { event: Notice; onOpen?: () => void }) {
   const [title, icon] = titles[event.kind] ?? ['Событие', 'bell'];
   const date = new Date(event.created_at);
   const target = event.kind === 'letter' ? '/together?letter=' + event.entity_id
-    : event.kind === 'meeting' ? '/plans' : event.kind === 'question' ? '/together#question'
+    : event.kind === 'memory' ? '/history?memory=' + event.entity_id + '#linked-memory'
+      : event.kind === 'meeting' ? '/plans' : event.kind === 'question' ? '/together#question'
       : event.kind === 'ritual' ? '/together#ritual' : '/together';
   return <Link className="notice-row row" to={target} onClick={onOpen}>
     <span className="inbox-icon"><Icon name={icon} /></span>

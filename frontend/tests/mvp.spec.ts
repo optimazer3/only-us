@@ -66,7 +66,9 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await page.getByLabel('Фотографии').setInputFiles({ name: 'moment.png', mimeType: 'image/png', buffer: Buffer.from(picture, 'base64') });
     await page.getByRole('button', { name: 'Сохранить момент' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await otherNav.getByRole('link', { name: 'История' }).click();
+    await partner.getByRole('button', { name: /^Уведомления/ }).click();
+    await partner.getByRole('link', { name: /Новый момент в фотодневнике/ }).click();
+    await expect(partner).toHaveURL(/\/history\?memory=.+#linked-memory$/);
     await partner.getByRole('button', { name: /Открыть фотографии/ }).click();
     await expect(partner.getByRole('img', { name: 'Фотография 1' })).toBeVisible();
     await partner.getByRole('button', { name: 'Закрыть' }).click();
@@ -83,6 +85,16 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await heart(page).click();
     await expect(heart(page)).toHaveAttribute('aria-pressed', 'false');
     await expect(heart(partner)).toHaveText('❤️');
+    await journalCard(page).getByRole('button', { name: 'Комментарии' }).click();
+    await journalCard(partner).getByRole('button', { name: 'Комментарии' }).click();
+    const discussion = page.getByRole('dialog', { name: 'Комментарии' });
+    const otherDiscussion = partner.getByRole('dialog', { name: 'Комментарии' });
+    await discussion.getByLabel('Комментарий', { exact: true }).fill('Какой хороший день.');
+    await discussion.getByRole('button', { name: 'Отправить комментарий' }).click();
+    await expect(otherDiscussion.getByText('Какой хороший день.')).toBeVisible();
+    await expect(otherDiscussion.getByRole('button', { name: 'Удалить комментарий' })).toHaveCount(0);
+    await discussion.getByRole('button', { name: 'Закрыть' }).click();
+    await otherDiscussion.getByRole('button', { name: 'Закрыть' }).click();
 
     await firstNav.getByRole('link', { name: 'Вместе' }).click();
     await otherNav.getByRole('link', { name: 'Вместе' }).click();
@@ -102,10 +114,13 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await page.getByRole('button', { name: 'Ответить', exact: true }).click();
     await expect(card).toHaveAttribute('data-wave-state', 'cooldown');
     await expect(partner.locator('.together-live')).toHaveAttribute('data-wave-state', 'cooldown');
+    await expect(card.locator('.touch-celebration')).toBeAttached();
+    await expect(partner.locator('.touch-celebration')).toBeAttached();
     expect(await geometry()).toEqual(idle);
     await expect(card.locator('time')).toHaveText(/^0[56]:\d{2}:\d{2}$/);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(card.locator('.contact-light')).toHaveCSS('animation-name', 'none');
+    await expect(card.locator('.touch-celebration')).toBeHidden();
     await card.screenshot({ path: info.outputPath('touch-390.png') });
 
     await page.getByRole('button', { name: 'Обнять' }).click();
@@ -128,7 +143,16 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await partner.getByRole('button', { name: /Запечатанное послание/ }).click();
     await expect(partner.getByText('Письмо из двух браузеров.')).toHaveCount(0);
     await partner.getByRole('button', { name: 'Открыть послание' }).click();
+    await expect(partner.locator('.letter-envelope[data-opening=true]')).toBeVisible();
+    await expect(partner.getByText('Письмо из двух браузеров.')).toHaveCount(0);
     await expect(partner.getByText('Письмо из двух браузеров.')).toBeVisible();
+    await partner.getByRole('button', { name: 'Закрыть' }).click();
+    await page.getByRole('button', { name: 'Поделиться настроением' }).click();
+    await page.getByLabel('Заметка').fill('Солнечное настроение');
+    await page.getByRole('button', { name: 'Поделиться', exact: true }).click();
+    const partnerMood = partner.locator('#mood .answer').filter({ hasText: 'Солнечное настроение' });
+    await expect(partnerMood.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
+    await expect(partnerMood.locator('time')).toContainText(/\d{2}:\d{2}/);
 
     for (const width of [320, 375, 390, 430, 1280]) {
       await page.setViewportSize({ width, height: 844 });
@@ -184,7 +208,7 @@ test('two browsers synchronize plans, photos and emotional states', async ({ bro
     await firstNav.getByRole('link', { name: 'Главная' }).click();
     await page.context().setOffline(true);
     await expect(page.getByText('Нет связи. Отправка станет доступна после подключения.')).toBeVisible();
-    await page.locator('.signal-actions').getByRole('button', { name: /Обнять/ }).click();
+    await page.locator('.signal-actions').getByRole('button', { name: /Скучаю/ }).click();
     await expect(page.getByText('Не удалось подключиться. Попробуйте ещё раз.')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-signal-vibrations', '1');
     await page.context().setOffline(false);

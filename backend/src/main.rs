@@ -2,6 +2,7 @@ mod account;
 mod api;
 mod common;
 mod media;
+mod memory_comments;
 mod notifications;
 mod plans;
 mod privacy;

@@ -87,6 +87,7 @@ struct Preferences {
     letters: bool,
     daily: bool,
     meetings: bool,
+    memories: Option<bool>,
     meeting_minutes: i32,
 }
 
@@ -101,7 +102,7 @@ async fn settings(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<S
     let preferences = sqlx::query_as(
         "SELECT coalesce(p.enabled,false) AS enabled,coalesce(p.signals,true) AS signals,
          coalesce(p.touch,true) AS touch,coalesce(p.letters,true) AS letters,coalesce(p.daily,true) AS daily,
-         coalesce(p.meetings,true) AS meetings,coalesce(p.meeting_minutes,60) AS meeting_minutes
+         coalesce(p.meetings,true) AS meetings,coalesce(p.memories,true) AS memories,coalesce(p.meeting_minutes,60) AS meeting_minutes
          FROM couples c LEFT JOIN push_preferences p ON p.user_id=$1 WHERE c.id=$2"
     ).bind(auth.user_id).bind(auth.couple_id).fetch_one(&state.db).await?;
     let device_registered = sqlx::query_scalar(
@@ -132,13 +133,14 @@ async fn update_settings(
     }
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "INSERT INTO push_preferences(user_id,enabled,signals,touch,letters,daily,meetings,meeting_minutes)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+        "INSERT INTO push_preferences(user_id,enabled,signals,touch,letters,daily,meetings,meeting_minutes,memories)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,coalesce($9,true))
          ON CONFLICT (user_id) DO UPDATE SET enabled=EXCLUDED.enabled,signals=EXCLUDED.signals,touch=EXCLUDED.touch,
-         letters=EXCLUDED.letters,daily=EXCLUDED.daily,meetings=EXCLUDED.meetings,meeting_minutes=EXCLUDED.meeting_minutes"
+         letters=EXCLUDED.letters,daily=EXCLUDED.daily,meetings=EXCLUDED.meetings,meeting_minutes=EXCLUDED.meeting_minutes,
+         memories=coalesce($9,push_preferences.memories)"
     ).bind(auth.user_id).bind(input.enabled).bind(input.signals).bind(input.touch).bind(input.letters)
         .bind(input.daily).bind(input.meetings)
-        .bind(input.meeting_minutes).execute(&mut *tx).await?;
+        .bind(input.meeting_minutes).bind(input.memories).execute(&mut *tx).await?;
     if !input.enabled {
         sqlx::query("DELETE FROM push_outbox q USING push_subscriptions d WHERE d.id=q.device_id AND d.user_id=$1")
             .bind(auth.user_id).execute(&mut *tx).await?;
@@ -281,6 +283,7 @@ impl Job {
     fn payload(&self) -> String {
         let route = match self.kind.as_str() {
             "letter" => format!("/together?letter={}", self.entity_id),
+            "memory" => format!("/history?memory={}#linked-memory", self.entity_id),
             "meeting" => "/plans".into(),
             "question" => "/together#question".into(),
             "ritual" => "/together#ritual".into(),
@@ -308,6 +311,7 @@ async fn next_job(db: &PgPool) -> Result<Option<Job>, sqlx::Error> {
         SELECT q.notice_id,q.device_id,q.attempts,q.deadline,d.endpoint,d.p256dh,d.auth_key,n.kind,n.entity_id,m.lead_minutes,
           coalesce(p.enabled AND s.revoked_at IS NULL AND s.expires_at>now() AND n.read_at IS NULL AND (
             CASE n.kind WHEN 'letter' THEN p.letters AND EXISTS (SELECT 1 FROM letters l WHERE l.id=n.entity_id)
+            WHEN 'memory' THEN p.memories AND EXISTS (SELECT 1 FROM memories m WHERE m.id=n.entity_id AND m.couple_id=n.couple_id)
             WHEN 'touch_wait' THEN p.touch AND EXISTS (SELECT 1 FROM touch_rounds r
               WHERE r.id=n.entity_id AND r.status='waiting' AND r.initiated_at+interval '6 hours'>now())
             WHEN 'touch_match' THEN p.touch
@@ -506,6 +510,52 @@ mod tests {
         );
         sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
             .bind(job.notice_id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let moment = checked(
+            &app,
+            "POST",
+            "/memories",
+            Some(
+                json!({"title":"Личный заголовок","body":"Личный текст","event_date":"2026-12-15"}),
+            ),
+            &first,
+        )
+        .await;
+        let post = next_job(&db).await.unwrap().unwrap();
+        assert!(post.allowed);
+        assert_eq!(post.kind, "memory");
+        assert_eq!(post.entity_id.to_string(), moment["id"].as_str().unwrap());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&post.payload()).unwrap(),
+            json!({"route":format!("/history?memory={}#linked-memory", post.entity_id),"id":post.notice_id,"kind":"memory","lead_minutes":null})
+        );
+        assert!(next_job(&db).await.unwrap().is_none());
+        sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
+            .bind(post.notice_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE push_preferences SET memories=false WHERE user_id=$1")
+            .bind(recipient)
+            .execute(&db)
+            .await
+            .unwrap();
+        checked(
+            &app,
+            "POST",
+            "/memories",
+            Some(json!({"title":"Другой момент","event_date":"2026-12-15"})),
+            &first,
+        )
+        .await;
+        let muted = next_job(&db).await.unwrap().unwrap();
+        assert_eq!(muted.kind, "memory");
+        assert!(!muted.allowed);
+        sqlx::query("DELETE FROM push_outbox WHERE notice_id=$1")
+            .bind(muted.notice_id)
             .execute(&db)
             .await
             .unwrap();

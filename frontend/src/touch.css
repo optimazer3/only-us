@@ -42,6 +42,23 @@
 .touch-stage.first[data-side=right] .right-arrival { animation: firstRight 1.15s cubic-bezier(.16,1,.3,1) both; }
 .touch-stage.match[data-side=right] .right-arrival { animation: connectRight 1.45s cubic-bezier(.22,.75,.2,1) both; }
 .touch-stage.match[data-side=right] .left-arrival { animation: arriveLeft 1.45s cubic-bezier(.22,.75,.2,1) both; }
+
+.touch-celebration { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.touch-flash, .touch-burst-ring, .touch-burst-spark { opacity: 0; }
+.touch-flash { fill: var(--stage-light); animation: touchBurstFlash .58s 1.39s ease-out both; }
+.touch-burst-ring { fill: none; stroke: var(--stage-light); stroke-width: 1.15; animation: touchBurstRing .92s 1.39s ease-out both; }
+.touch-burst-echo { stroke: var(--hand-green); animation-delay: 1.5s; }
+.touch-burst-spark { fill: var(--stage-light); animation: touchBurstSpark .94s var(--burst-delay) cubic-bezier(.16,.59,.3,1) both; }
+.touch-burst-spark:nth-child(even) { fill: var(--stage-ring); }
+.touch-burst-spark.touch-burst-heart { fill: var(--pink); }
+@keyframes touchBurstFlash { 15% { opacity: .85; } 100% { opacity: 0; transform: scale(2.7); } }
+@keyframes touchBurstRing { 12% { opacity: .72; } 100% { opacity: 0; transform: scale(3.2); } }
+@keyframes touchBurstSpark {
+  0% { transform: translate(0,0) scale(.45); }
+  19% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--burst-x),var(--burst-y)) scale(.55) rotate(35deg); }
+}
+@media (prefers-reduced-motion: reduce) { .touch-celebration { display: none; } }
 @keyframes firstRight { from { opacity: 0; transform: translate(55px,-31px) rotate(5deg); } to { opacity: 1; transform: translate(17px,-8px); } }
 @keyframes connectRight { from { transform: translate(17px,-8px); } to { transform: translate(0,0); } }
 @keyframes arriveLeft { from { opacity: 0; transform: translate(-57px,23px) rotate(-6deg); } 35% { opacity: 1; } to { opacity: 1; transform: translate(0,0); } }

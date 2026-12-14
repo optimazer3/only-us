@@ -25,16 +25,20 @@ export function playSignalSound(kind: Signal) {
 function sound(context: AudioContext, kind: Signal) {
   if (context.state !== 'running' || document.hidden) return;
   try {
-    const tones = kind === 'hug' ? [392, 523.25] : [587.33, 440];
-    for (const [index, frequency] of tones.entries()) {
-      const start = context.currentTime + 0.012 + index * 0.091;
-      const end = start + 0.17;
+    const tones = kind === 'hug'
+      ? [[392, 0, .068], [523.25, .055, .048], [659.25, .115, .034], [783.99, .18, .018]] as const
+      : [[587.33, 0, .063], [493.88, .082, .050], [440, .164, .043], [880, .18, .013]] as const;
+    const base = context.currentTime + .012;
+    for (const [index, [frequency, delay, level]] of tones.entries()) {
+      const start = base + delay;
+      const end = start + (index < 2 ? .23 : .28);
       const note = context.createOscillator();
       const volume = context.createGain();
-      note.type = 'sine';
+      note.type = index === 0 ? 'triangle' : 'sine';
       note.frequency.value = frequency;
       volume.gain.setValueAtTime(0.0001, start);
-      volume.gain.exponentialRampToValueAtTime(0.075, start + 0.025);
+      volume.gain.exponentialRampToValueAtTime(level, start + .018);
+      volume.gain.exponentialRampToValueAtTime(level / 3, start + .075);
       volume.gain.exponentialRampToValueAtTime(0.0001, end);
       note.connect(volume);
       volume.connect(context.destination);

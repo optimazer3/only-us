@@ -39,22 +39,28 @@ test('signals schedule distinct tones after success and stay quiet on failure', 
   let attempts = 0;
   await page.route('**/api/v1/signals', async route => {
     attempts++;
-    if (attempts === 1) await delayed;
-    if (attempts === 3) await route.fulfill({ status: 503, json: { message: 'Сигнал не отправлен' } });
+    if (attempts === 2) await delayed;
+    if (attempts === 1) await route.fulfill({ status: 503, json: { message: 'Сигнал не отправлен' } });
     else await route.continue();
   });
+  await hug.tap();
+  await expect(page.getByRole('alert')).toHaveText('Сигнал не отправлен');
+  await expect(tones).not.toHaveAttribute('data-signal-tones');
   try {
     await hug.tap();
-    await expect.poll(() => attempts).toBe(1);
+    await expect.poll(() => attempts).toBe(2);
     await expect(tones).not.toHaveAttribute('data-signal-tones');
   } finally { release(); }
   await expect(page.getByText('Объятие отправлено')).toBeVisible();
-  if (canPlaySound) await expect(tones).toHaveAttribute('data-signal-tones', '392,523');
+  if (canPlaySound) await expect(tones).toHaveAttribute('data-signal-tones', '392,523,659,784');
+  await expect(hug).toBeDisabled();
+  await expect(miss).toBeEnabled();
   await miss.tap();
   await expect(page.getByText('Сигнал «Скучаю» отправлен')).toBeVisible();
-  if (canPlaySound) await expect(tones).toHaveAttribute('data-signal-tones', '392,523,587,440');
-  await hug.tap();
-  await expect(page.getByRole('alert')).toHaveText('Сигнал не отправлен');
-  if (canPlaySound) await expect(tones).toHaveAttribute('data-signal-tones', '392,523,587,440');
+  if (canPlaySound) await expect(tones).toHaveAttribute('data-signal-tones', '392,523,659,784,587,494,440,880');
   else await expect(tones).not.toHaveAttribute('data-signal-tones');
+  await page.reload();
+  await expect(hug).toBeDisabled();
+  await expect(miss).toBeDisabled();
+  await expect(hug).toContainText(/Через [45]:\d\d/);
 });

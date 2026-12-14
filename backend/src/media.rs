@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     api::{ApiError, ApiJson, ApiResult, AppState, Auth, Mutation},
     common::{pair_lock, request_key, text},
+    notifications::pair_event,
     plans::Version,
 };
 
@@ -49,6 +50,7 @@ impl MediaStore {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(crate::memory_comments::routes())
         .route(
             "/media",
             post(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD + 64 * 1024)),
@@ -687,20 +689,33 @@ async fn create_memory(
     pair_lock(&mut tx, auth.couple_id).await?;
     let created = sqlx::query("INSERT INTO memories(id,couple_id,author_id,title,body,event_date) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING")
         .bind(id).bind(auth.couple_id).bind(auth.user_id).bind(input.title).bind(input.body).bind(input.event_date).execute(&mut *tx).await?;
-    if created.rows_affected() != 0 {
+    let created = created.rows_affected() != 0;
+    if created {
         attach(&mut tx, &auth, id, &input.photos).await?;
+        let recipient: Option<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM couple_members WHERE couple_id=$1 AND user_id<>$2",
+        )
+        .bind(auth.couple_id)
+        .bind(auth.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(recipient) = recipient {
+            pair_event(&mut tx, &auth, recipient, "memory", id).await?;
+        }
     }
     let result = memory_row(&mut tx, &auth, id).await?;
     if !result.owned {
         return Err(ApiError::not_found());
     }
     tx.commit().await?;
-    state.realtime.change(
-        auth.couple_id,
-        "memory.updated",
-        Some(id),
-        Some(result.version),
-    );
+    if created {
+        state.realtime.change(
+            auth.couple_id,
+            "memory.created",
+            Some(id),
+            Some(result.version),
+        );
+    }
     Ok(Json(result))
 }
 

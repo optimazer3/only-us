@@ -17,6 +17,7 @@ test('push displays the approved text and preserves its destination', async ({ b
     { kind: 'touch_wait', route: '/together', body: 'Твой человек протягивает руку. Ответишь?' },
     { kind: 'touch_match', route: '/together', body: 'Ваши руки встретились.' },
     { kind: 'letter', route: '/together?letter=fixture', body: 'Для тебя оставили письмо.' },
+    { kind: 'memory', route: '/history?memory=fixture#linked-memory', body: 'В вашем фотодневнике новый момент.' },
     { kind: 'question', route: '/together#question', body: 'Вы оба ответили. Теперь можно прочитать ответы друг друга.' },
     { kind: 'ritual', route: '/together#ritual', body: 'Выборы сделаны. Посмотри, совпали ли они.' },
     { kind: 'meeting', route: '/plans', lead_minutes: 1440, body: 'Уже завтра ваша встреча.' },

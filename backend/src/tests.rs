@@ -42,10 +42,21 @@ async fn send(
     body: Option<Value>,
     session: Option<&TestSession>,
 ) -> Response {
+    send_with_key(app, method, path, body, session, uuid::Uuid::new_v4()).await
+}
+
+async fn send_with_key(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    session: Option<&TestSession>,
+    key: uuid::Uuid,
+) -> Response {
     let mut request = Request::builder()
         .method(method)
         .uri(format!("/api/v1{path}"))
-        .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+        .header("idempotency-key", key.to_string())
         .header("origin", ORIGIN);
     if let Some(session) = session {
         request = request
@@ -529,6 +540,66 @@ async fn pair_content_persists_and_media_is_private(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn signals_limit_each_kind_per_person_and_keep_retries_idempotent(db: PgPool) {
+    let (app, first, second) = pair_fixture(&db).await;
+    let hug = || Some(json!({"kind":"hug"}));
+    let key = uuid::Uuid::new_v4();
+    let first_send = send_with_key(&app, "POST", "/signals", hug(), Some(&first), key);
+    let retry = send_with_key(&app, "POST", "/signals", hug(), Some(&first), key);
+    let (a, b) = tokio::join!(first_send, retry);
+    assert_eq!(a.status(), StatusCode::OK);
+    assert_eq!(b.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(a).await["created_at"],
+        json_body(b).await["created_at"]
+    );
+
+    let limited = send(&app, "POST", "/signals", hug(), Some(&first)).await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    let seconds: u32 = limited.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((295..=300).contains(&seconds));
+    let cooldowns = checked(&app, "GET", "/signals/cooldowns", None, &first).await;
+    assert!(cooldowns["hug"].is_string());
+    assert!(cooldowns["miss"].is_null());
+    let (a, b) = tokio::join!(
+        send(
+            &app,
+            "POST",
+            "/signals",
+            Some(json!({"kind":"miss"})),
+            Some(&first)
+        ),
+        send(
+            &app,
+            "POST",
+            "/signals",
+            Some(json!({"kind":"miss"})),
+            Some(&first)
+        )
+    );
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]);
+    checked(&app, "POST", "/signals", hug(), &second).await;
+    sqlx::query("UPDATE signals SET created_at=now()-interval '5 minutes'")
+        .execute(&db)
+        .await
+        .unwrap();
+    checked(&app, "POST", "/signals", hug(), &first).await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notifications WHERE incoming AND kind IN ('hug','miss')",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(count, 4);
+}
+
+#[sqlx::test]
 async fn journal_reactions_belong_to_each_partner_and_stay_inside_the_pair(db: PgPool) {
     let (app, first, second) = pair_fixture(&db).await;
     let memory = checked(
@@ -612,6 +683,43 @@ async fn journal_reactions_belong_to_each_partner_and_stay_inside_the_pair(db: P
     .await;
     assert_eq!(login.status(), StatusCode::NO_CONTENT);
     let outsider = session_from(&app, login).await;
+    let comments = format!("{path}/comments");
+    let key = uuid::Uuid::new_v4();
+    let body = || Some(json!({"body":"Наша история"}));
+    assert_eq!(
+        send(&app, "GET", &comments, None, Some(&outsider))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, "POST", &comments, body(), Some(&outsider))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    for _ in 0..2 {
+        let response = send_with_key(&app, "POST", &comments, body(), Some(&second), key).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["id"], key.to_string());
+    }
+    let listed = checked(&app, "GET", &comments, None, &first).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["mine"], false);
+    assert_eq!(listed[0]["body"], "Наша история");
+    let owned_comment = format!("{comments}/{key}");
+    assert_eq!(
+        send(&app, "DELETE", &owned_comment, None, Some(&first))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    checked(&app, "DELETE", &owned_comment, None, &second).await;
+    assert_eq!(
+        checked(&app, "GET", &comments, None, &first).await,
+        json!([])
+    );
+    checked(&app, "POST", &comments, body(), &first).await;
     assert_eq!(
         send(
             &app,
@@ -641,6 +749,11 @@ async fn journal_reactions_belong_to_each_partner_and_stay_inside_the_pair(db: P
     );
     checked(&app, "DELETE", &format!("{path}?version=1"), None, &first).await;
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_reactions")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_comments")
         .fetch_one(&db)
         .await
         .unwrap();

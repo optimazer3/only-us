@@ -29,6 +29,8 @@ type Reactions = { mine: Reaction | null; partner: Reaction | null };
 
 interface ImageChoice { preview: string; id?: string; file?: File }
 const dateFormat = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' });
+const commentTime = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
+type Comment = { id: string; author_name: string; mine: boolean; body: string; created_at: string };
 const MAX_PHOTOS = 6;
 
 export const memoriesQuery = infiniteQueryOptions({
@@ -60,11 +62,19 @@ export async function uploadPhoto(file: File, csrf: string, fullSize = false) {
 }
 
 export function History({ me }: { me: Me }) {
-  const { state } = useLocation();
+  const { state, search } = useLocation();
   const suggested = typeof state?.title === 'string' ? state.title : '';
   const [editor, setEditor] = useState<Memory | null | undefined>(suggested ? null : undefined);
+  const [discussing, setDiscussing] = useState<Memory>();
   const memories = useInfiniteQuery(memoriesQuery);
-  const entries = memories.data?.pages.flat() ?? [];
+  const linkedId = new URLSearchParams(search).get('memory');
+  const linked = useQuery({
+    queryKey: ['memories', 'entry', linkedId],
+    queryFn: ({ signal }) => api<Memory>('/memories/' + encodeURIComponent(linkedId!), { signal }),
+    enabled: Boolean(linkedId),
+  });
+  const page = memories.data?.pages.flat() ?? [];
+  const entries = linked.data ? [linked.data, ...page.filter(item => item.id !== linkedId)] : page;
   return <>
     <header className="journal-head">
       <h1>История,<br />которую <em>пишем мы.</em></h1>
@@ -74,9 +84,10 @@ export function History({ me }: { me: Me }) {
     <h2 className="section-title">Фотодневник</h2>
     {memories.isPending && <Pending />}
     {memories.error && <Failure error={memories.error} retry={memories.refetch} />}
-    {memories.isSuccess && entries.length === 0 && <p className="sub empty">Здесь будут ваши воспоминания.</p>}
+    {linkedId && linked.error && <Failure error={linked.error} retry={linked.refetch} />}
+    {memories.isSuccess && entries.length === 0 && !linkedId && <p className="sub empty">Здесь будут ваши воспоминания.</p>}
     {entries.map((item, position) => (
-      <article className="card memory-card" key={item.id}>
+      <article className="card memory-card" id={item.id === linkedId ? 'linked-memory' : undefined} key={item.id}>
         {item.photos.length > 0 && <MemoryPhotos key={item.photos.join(',')} item={item} first={position === 0} />}
         <div className="memory-copy">
           <time className="sub" dateTime={item.event_date}>{dateFormat.format(new Date(item.event_date))}</time>
@@ -84,14 +95,74 @@ export function History({ me }: { me: Me }) {
           {item.body && <p>{item.body}</p>}
           <div className="memory-actions">
             <MemoryReactions item={item} csrf={me.csrf_token} />
-            {item.owned && <button type="button" className="tiny" onClick={() => setEditor(item)}>Изменить</button>}
+            <div className="memory-card-links">
+              <button type="button" className="icon-btn" aria-label="Комментарии" onClick={() => setDiscussing(item)}><Icon name="comment" /></button>
+              {item.owned && <button type="button" className="tiny" onClick={() => setEditor(item)}>Изменить</button>}
+            </div>
           </div>
         </div>
       </article>
     ))}
     {memories.hasNextPage && <button type="button" className="secondary" disabled={memories.isFetchingNextPage} onClick={() => void memories.fetchNextPage()}>Ещё моменты</button>}
     {editor !== undefined && <MemoryEditor me={me} entry={editor} suggested={suggested} close={() => setEditor(undefined)} />}
+    {discussing && <MemoryComments item={discussing} me={me} close={() => setDiscussing(undefined)} />}
   </>;
+}
+
+function MemoryComments({ item, me, close }: { item: Memory; me: Me; close: () => void }) {
+  const [draft, setDraft] = useState('');
+  const pendingWrite = useRef<{ body: string; key: string } | undefined>(undefined);
+  const client = useQueryClient();
+  const queryKey = ['memory-comments', item.id];
+  const path = '/memories/' + item.id + '/comments';
+  const comments = useInfiniteQuery({
+    queryKey,
+    queryFn: ({ pageParam, signal }) => api<Comment[]>(path + (pageParam ? '?before=' + pageParam : ''), { signal }),
+    initialPageParam: '',
+    getNextPageParam: page => page.length === 20 ? page.at(-1)?.id : undefined,
+  });
+  const save = useMutation({
+    mutationFn: (body: string) => {
+      if (pendingWrite.current?.body !== body) pendingWrite.current = { body, key: crypto.randomUUID() };
+      return api<Comment>(path, { method: 'POST', csrf: me.csrf_token, requestKey: pendingWrite.current.key, body: { body } });
+    },
+    onSuccess: async () => {
+      setDraft('');
+      pendingWrite.current = undefined;
+      await client.invalidateQueries({ queryKey });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api(path + '/' + id, { method: 'DELETE', csrf: me.csrf_token }),
+    onSuccess: () => client.invalidateQueries({ queryKey }),
+  });
+  const entries = comments.data?.pages.flat() ?? [];
+  return <Sheet title="Комментарии" close={close}>
+    <p className="sub">{item.title}</p>
+    <form className="form memory-comment-form" onSubmit={submitForm(() => {
+      if (draft.trim() && !save.isPending) save.mutate(draft.trim());
+    })}>
+      <label>Комментарий<textarea name="comment" value={draft} onChange={event => setDraft(event.currentTarget.value)}
+        maxLength={1000} required disabled={save.isPending} /></label>
+      {save.error && <Failure error={save.error} />}
+      <button className="primary" disabled={!draft.trim() || save.isPending}>Отправить комментарий</button>
+    </form>
+    {comments.isPending && <Pending />}
+    {comments.error && <Failure error={comments.error} retry={comments.refetch} />}
+    {remove.error && <Failure error={remove.error} />}
+    {comments.isSuccess && !entries.length && <p className="sub">Комментариев пока нет.</p>}
+    {entries.map(comment => <article key={comment.id} className="memory-comment">
+      <header className="row">
+        <strong className="grow">{comment.author_name}</strong>
+        <time className="sub" dateTime={comment.created_at}>{commentTime.format(new Date(comment.created_at))}</time>
+      </header>
+      <p>{comment.body}</p>
+      {comment.mine && <button type="button" className="tiny" disabled={remove.isPending}
+        onClick={() => { if (confirm('Удалить этот комментарий?')) remove.mutate(comment.id); }}>Удалить комментарий</button>}
+    </article>)}
+    {comments.hasNextPage && <button type="button" className="secondary" disabled={comments.isFetchingNextPage}
+      onClick={() => void comments.fetchNextPage()}>Ещё комментарии</button>}
+  </Sheet>;
 }
 
 function MemoryReactions({ item, csrf }: { item: Memory; csrf: string }) {
@@ -109,6 +180,7 @@ function MemoryReactions({ item, csrf }: { item: Memory; csrf: string }) {
         ...data,
         pages: data.pages.map(page => page.map(entry => entry.id === item.id ? { ...entry, reactions } : entry)),
       }));
+      client.setQueryData<Memory>(['memories', 'entry', item.id], entry => entry && ({ ...entry, reactions }));
     },
   });
   const mine = save.isPending ? save.variables : item.reactions.mine;

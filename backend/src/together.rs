@@ -17,6 +17,7 @@ use uuid::Uuid;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/signals", get(signals).post(signal))
+        .route("/signals/cooldowns", get(signal_cooldowns))
         .route("/touch", get(touch))
         .route("/touch/tap", post(tap))
         .route(
@@ -48,15 +49,39 @@ struct SignalInput {
 struct Signal {
     kind: String,
     created_at: DateTime<Utc>,
+    next_at: DateTime<Utc>,
+    server_now: DateTime<Utc>,
 }
 
 async fn signals(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<Signal>>> {
     let rows = sqlx::query_as(
-        "SELECT kind,created_at FROM signals WHERE couple_id=$1 ORDER BY created_at DESC LIMIT 20",
+        "SELECT kind,created_at,created_at+interval '5 minutes' AS next_at,statement_timestamp() AS server_now
+         FROM signals WHERE couple_id=$1 ORDER BY created_at DESC LIMIT 20",
     )
     .bind(auth.couple_id)
     .fetch_all(&state.db)
     .await?;
+    Ok(Json(rows))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct SignalCooldowns {
+    hug: Option<DateTime<Utc>>,
+    miss: Option<DateTime<Utc>>,
+    server_now: DateTime<Utc>,
+}
+
+async fn signal_cooldowns(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> ApiResult<Json<SignalCooldowns>> {
+    let rows = sqlx::query_as(
+        "SELECT statement_timestamp() AS server_now,
+          (SELECT created_at+interval '5 minutes' FROM signals
+             WHERE couple_id=$1 AND sender_id=$2 AND kind='hug' ORDER BY created_at DESC LIMIT 1) AS hug,
+          (SELECT created_at+interval '5 minutes' FROM signals
+             WHERE couple_id=$1 AND sender_id=$2 AND kind='miss' ORDER BY created_at DESC LIMIT 1) AS miss",
+    ).bind(auth.couple_id).bind(auth.user_id).fetch_one(&state.db).await?;
     Ok(Json(rows))
 }
 
@@ -70,32 +95,50 @@ async fn signal(
     if !matches!(input.kind.as_str(), "hug" | "miss") {
         return Err(ApiError::invalid("Выберите знак любви"));
     }
-    let recipient = partner(&state.db, auth.couple_id, auth.user_id).await?;
     let mut tx = state.db.begin().await?;
-    let created = sqlx::query(
-        "INSERT INTO signals(sender_id,client_request_id,couple_id,receiver_id,kind)
-         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+    pair_lock(&mut tx, auth.couple_id).await?;
+    let previous: Option<Signal> = sqlx::query_as(
+        "SELECT kind,created_at,created_at+interval '5 minutes' AS next_at,statement_timestamp() AS server_now
+         FROM signals WHERE sender_id=$1 AND client_request_id=$2 AND couple_id=$3",
+    ).bind(auth.user_id).bind(request).bind(auth.couple_id).fetch_optional(&mut *tx).await?;
+    if let Some(previous) = previous {
+        if previous.kind != input.kind {
+            return Err(ApiError::conflict(
+                "Этот запрос уже использован для другого знака",
+            ));
+        }
+        return Ok(Json(previous));
+    }
+    let wait: i32 = sqlx::query_scalar(
+        "SELECT coalesce((SELECT greatest(0,ceil(extract(epoch FROM
+            (created_at+interval '5 minutes'-statement_timestamp()))))::integer FROM signals
+         WHERE couple_id=$1 AND sender_id=$2 AND kind=$3 ORDER BY created_at DESC LIMIT 1),0)",
     )
-    .bind(auth.user_id)
-    .bind(request)
     .bind(auth.couple_id)
-    .bind(recipient)
-    .bind(input.kind)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        != 0;
-    let result: Signal = sqlx::query_as("SELECT kind,created_at FROM signals WHERE sender_id=$1 AND client_request_id=$2 AND couple_id=$3")
-        .bind(auth.user_id).bind(request).bind(auth.couple_id).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::not_found)?;
-    if created {
-        pair_event(&mut tx, &auth, recipient, &result.kind, request).await?;
+    .bind(auth.user_id)
+    .bind(&input.kind)
+    .fetch_one(&mut *tx)
+    .await?;
+    if wait > 0 {
+        return Err(ApiError::signal_cooldown(wait as u32));
     }
+    let recipient: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM couple_members WHERE couple_id=$1 AND user_id<>$2")
+            .bind(auth.couple_id)
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::conflict("Сначала подключите партнёра"))?;
+    let result: Signal = sqlx::query_as(
+        "INSERT INTO signals(sender_id,client_request_id,couple_id,receiver_id,kind,created_at)
+         VALUES($1,$2,$3,$4,$5,statement_timestamp())
+         RETURNING kind,created_at,created_at+interval '5 minutes' AS next_at,statement_timestamp() AS server_now",
+    ).bind(auth.user_id).bind(request).bind(auth.couple_id).bind(recipient).bind(input.kind).fetch_one(&mut *tx).await?;
+    pair_event(&mut tx, &auth, recipient, &result.kind, request).await?;
     tx.commit().await?;
-    if created {
-        state
-            .realtime
-            .change(auth.couple_id, "signal.created", Some(request), None);
-    }
+    state
+        .realtime
+        .change(auth.couple_id, "signal.created", Some(request), None);
     Ok(Json(result))
 }
 

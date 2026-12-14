@@ -31,7 +31,7 @@ export interface Session {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly version?: number) {
+  constructor(readonly status: number, message: string, readonly version?: number, readonly retryAfter?: number) {
     super(message);
   }
 }
@@ -67,7 +67,9 @@ export async function api<T = void>(path: string, options: ApiOptions = {}): Pro
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new ApiError(response.status, body?.message ?? 'Сервис временно недоступен', body?.version);
+    const retry = response.headers.get('Retry-After');
+    const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : undefined;
+    throw new ApiError(response.status, body?.message ?? 'Сервис временно недоступен', body?.version, seconds);
   }
   if (response.status === 204) return undefined as T;
   const content = await response.text();
