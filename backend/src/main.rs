@@ -1,5 +1,6 @@
 mod account;
 mod api;
+mod chat;
 mod common;
 mod media;
 mod memory_comments;

@@ -1,33 +1,26 @@
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { LazyMotion } from 'motion/react';
 import {
-  createBrowserRouter, Navigate, NavLink, Link, Outlet, RouterProvider, ScrollRestoration,
-  matchPath, useLocation, useNavigate, useOutletContext,
+  createBrowserRouter, Navigate, Link, Outlet, RouterProvider, ScrollRestoration,
+  matchPath, useLocation, useOutletContext,
 } from 'react-router-dom';
 import { Login, Registration } from './auth';
 import type { Me } from './api';
+import { Chat, chatQuery } from './chat';
 import { Brand, Failure, Heading, Pending } from './components';
 import { coupleQuery, meQuery, sessionsQuery } from './data';
 import { Home } from './home';
 import { History, memoriesQuery } from './history';
 import { InboxButton } from './inbox';
-import { Icon, type IconName } from './icons';
 import { Profile, Setup } from './profile';
 import { eventsQuery, Plans, wishesQuery } from './plans';
 import { PwaStatus, PwaStatusProvider } from './pwa';
 import { Together } from './together';
+import { TabBar, tabs } from './tab-bar';
 import { useRealtime } from './live';
 import './styles.css';
-
-const tabs: { path: string; label: string; icon: IconName }[] = [
-  { path: '/', label: 'Главная', icon: 'home' },
-  { path: '/history', label: 'История', icon: 'photo' },
-  { path: '/together', label: 'Вместе', icon: 'heart' },
-  { path: '/plans', label: 'Планы', icon: 'calendar' },
-  { path: '/profile', label: 'Профиль', icon: 'user' },
-];
 
 const client = new QueryClient({
   defaultOptions: {
@@ -111,12 +104,10 @@ function Private() {
 function TabLayout() {
   const me = useOutletContext<Me>();
   const { pathname, hash } = useLocation();
-  const navigate = useNavigate();
   const tabIndex = tabs.findIndex(tab => matchPath(tab.path, pathname));
   const scroller = useRef<HTMLElement>(null);
   const positions = useRef(new Map<number, number>());
   const restoredScroller = useRef<HTMLElement>(null);
-  const tabTouch = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const attachScroller = useCallback((element: HTMLElement | null) => {
     scroller.current = element;
     if (!element) return;
@@ -140,6 +131,10 @@ function TabLayout() {
       case '/history':
         void client.prefetchInfiniteQuery(memoriesQuery);
         break;
+      case '/chat':
+        void client.prefetchInfiniteQuery(chatQuery(me.csrf_token));
+        void client.prefetchQuery(coupleQuery);
+        break;
       case '/plans':
         void client.prefetchQuery(eventsQuery(new Date()));
         void client.prefetchQuery(wishesQuery);
@@ -152,22 +147,6 @@ function TabLayout() {
         void client.prefetchQuery(coupleQuery);
         break;
     }
-  }
-
-  function startTabTouch(event: TouchEvent<HTMLAnchorElement>) {
-    const point = event.touches.length === 1 ? event.touches[0] : undefined;
-    tabTouch.current = point && { id: point.identifier, x: point.clientX, y: point.clientY };
-  }
-
-  function finishTabTouch(event: TouchEvent<HTMLAnchorElement>, path: string) {
-    const start = tabTouch.current;
-    tabTouch.current = undefined;
-    const end = event.changedTouches[0];
-    if (!start || !end || event.touches.length || start.id !== end.identifier ||
-      Math.hypot(end.clientX - start.x, end.clientY - start.y) > 10) return;
-    // Handle a tap even if Safari suppresses the follow-up click during momentum scrolling.
-    if (event.cancelable) event.preventDefault();
-    if (path !== pathname) void navigate(path, { flushSync: true });
   }
 
   useLayoutEffect(() => {
@@ -205,22 +184,14 @@ function TabLayout() {
   return (
     <div className="tab-layout">
       {/* Safari can carry an active scroll into new content when it shares the same element. */}
-      <main className="tab-scroll" key={tabIndex} ref={attachScroller} tabIndex={0}>
+      <main className={pathname === '/chat' ? 'tab-scroll chat-route' : 'tab-scroll'} key={tabIndex} ref={attachScroller} tabIndex={0}>
         <PageShell me={me}>
           <div className="tab-content">
             <Outlet context={me} />
           </div>
         </PageShell>
       </main>
-      <nav className="nav" aria-label="Основная навигация" style={{ '--tab': tabIndex } as CSSProperties}>
-        <span className="nav-indicator" aria-hidden="true" />
-        {tabs.map(tab => <NavLink key={tab.path} to={tab.path} end
-          onPointerEnter={() => prepareTab(tab.path)} onFocus={() => prepareTab(tab.path)}
-          onTouchStart={startTabTouch} onTouchCancel={() => { tabTouch.current = undefined; }}
-          onTouchEnd={event => finishTabTouch(event, tab.path)}>
-          <Icon name={tab.icon} /><span>{tab.label}</span>
-        </NavLink>)}
-      </nav>
+      <TabBar active={tabIndex} prepare={prepareTab} />
     </div>
   );
 }
@@ -249,6 +220,7 @@ const router = createBrowserRouter([{
           children: [
             { index: true, Component: () => <Home me={useOutletContext<Me>()} /> },
             { path: '/history', Component: () => <History me={useOutletContext<Me>()} /> },
+            { path: '/chat', Component: () => <Chat me={useOutletContext<Me>()} /> },
             { path: '/together', Component: () => <Together me={useOutletContext<Me>()} /> },
             { path: '/plans', Component: () => <Plans me={useOutletContext<Me>()} /> },
             { path: '/profile', Component: () => <Profile me={useOutletContext<Me>()} /> },

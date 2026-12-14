@@ -1,7 +1,7 @@
 const prefix = 'only-us-shell-';
 const version = prefix + '__ONLY_US_WORKER_VERSION__';
 const shell = new Set(["__ONLY_US_ASSETS__"]);
-const destinations = new Set(['/', '/history', '/together', '/plans', '/profile', '/setup', '/login', '/register', '/invite']);
+const destinations = new Set(['/', '/history', '/chat', '/together', '/plans', '/profile', '/setup', '/login', '/register', '/invite']);
 const notificationBodies = new Map([
   ['hug', 'Лови объятие от своего человека.'],
   ['miss', 'Твой человек скучает по тебе.'],

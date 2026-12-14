@@ -428,6 +428,170 @@ pub(super) async fn checked(
 }
 
 #[sqlx::test]
+async fn chat_retries_pagination_and_attachments_respect_pair_access(db: PgPool) {
+    let (app, first, second) = pair_fixture(&db).await;
+    sqlx::query(
+        "WITH person AS (
+            INSERT INTO users (id,login,display_name,password_hash)
+            SELECT gen_random_uuid(),'outside','Другой участник',password_hash FROM users WHERE login='first' RETURNING id
+         ), pair AS (INSERT INTO couples (id) VALUES (gen_random_uuid()) RETURNING id)
+         INSERT INTO couple_members (couple_id,user_id,slot) SELECT pair.id,person.id,1 FROM pair,person",
+    ).execute(&db).await.unwrap();
+    let login = send(
+        &app,
+        "POST",
+        "/auth/login",
+        Some(json!({"login":"outside","password":TEST_PASSWORD})),
+        None,
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::NO_CONTENT);
+    let outsider = session_from(&app, login).await;
+    let chat = "/chat/messages";
+    let original = json!({"body":"Сохрани это сообщение"});
+    let key = uuid::Uuid::new_v4();
+    let (left, right) = tokio::join!(
+        send_with_key(
+            &app,
+            "POST",
+            chat,
+            Some(original.clone()),
+            Some(&first),
+            key
+        ),
+        send_with_key(
+            &app,
+            "POST",
+            chat,
+            Some(original.clone()),
+            Some(&first),
+            key
+        ),
+    );
+    assert_eq!(left.status(), StatusCode::OK);
+    assert_eq!(right.status(), StatusCode::OK);
+    assert_eq!(json_body(left).await, json_body(right).await);
+    let messages = checked(&app, "GET", chat, None, &second).await;
+    assert_eq!(messages.as_array().unwrap().len(), 1);
+    assert_eq!(messages[0]["mine"], false);
+    assert_eq!(messages[0]["body"], original["body"]);
+    assert_eq!(checked(&app, "GET", chat, None, &outsider).await, json!([]));
+
+    let upload = |content: &[u8]| {
+        let mut body = b"--chat-test\r\nContent-Disposition: form-data; name=\"video\"; filename=\"clip.mp4\"\r\nContent-Type: video/mp4\r\n\r\n".to_vec();
+        body.extend(content);
+        body.extend(b"\r\n--chat-test--\r\n");
+        Request::post("/api/v1/chat/videos")
+            .header("origin", ORIGIN)
+            .header("cookie", &first.cookie)
+            .header("x-csrf-token", &first.csrf)
+            .header("content-type", "multipart/form-data; boundary=chat-test")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let invalid = app
+        .clone()
+        .oneshot(upload(b"\0\0\0\x10ftypmp42\0\0\0\0"))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let video = b"\0\0\0\x10ftypmp42\0\0\0\0\0\0\0\x09moov0\0\0\0\x09mdat0";
+    let uploaded = app.clone().oneshot(upload(video)).await.unwrap();
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let media = json_body(uploaded).await["id"].as_str().unwrap().to_owned();
+    let url = format!("/chat/videos/{media}");
+    assert_eq!(
+        send(&app, "GET", &url, None, Some(&second)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let payload = json!({"body":"Видео","media_id":media});
+    assert_eq!(
+        send(&app, "POST", chat, Some(payload.clone()), Some(&second))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        checked(&app, "POST", chat, Some(payload.clone()), &first).await["media_kind"],
+        "mp4"
+    );
+    assert_eq!(
+        send(&app, "POST", chat, Some(payload), Some(&first))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        send(&app, "GET", &url, None, Some(&outsider))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app, "GET", &url, None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            "DELETE",
+            &format!("/media/{media}"),
+            None,
+            Some(&first)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+    );
+    let export = checked(&app, "GET", "/me/export", None, &second).await;
+    assert_eq!(export["chat"][1]["media_url"], format!("/api/v1{url}"));
+    let range = Request::get(format!("/api/v1{url}"))
+        .header("cookie", &second.cookie)
+        .header("range", "bytes=4-11")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(range).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(
+        to_bytes(response.into_body(), 32).await.unwrap().as_ref(),
+        b"ftypmp42"
+    );
+    let cursor = checked(&app, "GET", chat, None, &first).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = checked(
+        &app,
+        "GET",
+        &format!("{chat}?before={cursor}"),
+        None,
+        &first,
+    )
+    .await;
+    assert_eq!(page.as_array().unwrap().len(), 1);
+    assert_eq!(page[0]["id"], key.to_string());
+
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/me/delete",
+            Some(json!({"password":TEST_PASSWORD})),
+            Some(&second)
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT,
+    );
+    assert_eq!(checked(&app, "GET", chat, None, &first).await, json!([]));
+    assert_eq!(
+        send(&app, "GET", &url, None, Some(&first)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
 async fn pair_content_persists_and_media_is_private(db: PgPool) {
     let (app, first, second) = pair_fixture(&db).await;
     let event = json!({"title":"Встреча", "kind":"meeting", "starts_at":"2090-10-10T18:00:00Z", "timezone":"UTC"});

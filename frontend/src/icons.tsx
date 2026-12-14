@@ -23,6 +23,10 @@ const paths = {
   bell: <path d="M5 10a7 7 0 0 1 14 0c0 4 1 5 2 6H3c1-1 2-2 2-6m7 11a3 3 0 0 0 3-2" />,
   letter: <><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 7 8 6 8-6" /></>,
   comment: <path d="M20 11.5a8 7 0 0 1-8 7 9 9 0 0 1-3-.5L5 20l.7-3.5A6.6 6.6 0 0 1 4 11.5a8 7 0 0 1 16 0Z" />,
+  chat: <><path d="M21 11.4a9 7.6 0 0 1-9 7.6 10 10 0 0 1-3.4-.6L4.5 20l.8-3.5A6.8 6.8 0 0 1 3 11.4a9 7.6 0 0 1 18 0Z" /><path d="M8.2 11.5h.02m3.78 0h.02m3.78 0h.02" strokeWidth="2.1" /></>,
+  attach: <path d="m8 12.5 5.2-5.3a2.1 2.1 0 0 1 3 3l-6.4 6.4a3.6 3.6 0 0 1-5.1-5.1l7.2-7.2a5.1 5.1 0 0 1 7.2 7.2l-7.2 7.2" />,
+  send: <path d="M12 19V5m-6 6 6-6 6 6" />,
+  close: <path d="m6 6 12 12M18 6 6 18" />,
   moon: <path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.7 8.7 0 1 0 20 15.5Z" />,
   smile: <><circle cx="12" cy="12" r="9" /><path d="M8 14a4.7 4.7 0 0 0 8 0M9 10h.01M15 10h.01" /></>,
 } satisfies Record<string, ReactNode>;

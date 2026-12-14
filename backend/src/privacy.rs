@@ -42,6 +42,11 @@ async fn export(State(state): State<AppState>, auth: Auth) -> ApiResult<Response
                 'comments', coalesce((SELECT jsonb_agg(jsonb_build_object('mine',c.author_id=$1,'body',c.body,'created_at',c.created_at) ORDER BY c.created_at,c.id)
                     FROM memory_comments c WHERE c.memory_id=m.id AND c.couple_id=$2), '[]'::jsonb)))
                 FROM memories m WHERE m.couple_id=$2), '[]'::jsonb),
+            'chat', coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'mine',c.author_id=$1,
+                'body',c.body,'created_at',c.created_at,'media_url',CASE
+                    WHEN m.kind='photo' THEN '/api/v1/media/' || m.id::text
+                    WHEN m.id IS NOT NULL THEN '/api/v1/chat/videos/' || m.id::text END) ORDER BY c.sequence)
+                FROM chat_messages c LEFT JOIN media m ON m.id=c.media_id WHERE c.couple_id=$2), '[]'::jsonb),
             'letters', coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'mine',sender_id=$1,'sent_at',sent_at,
                 'body',CASE WHEN sender_id=$1 OR opened_at IS NOT NULL THEN body END))
                 FROM letters WHERE couple_id=$2 AND (sender_id=$1 OR (receiver_id=$1 AND sent_at IS NOT NULL))), '[]'::jsonb),
@@ -132,9 +137,17 @@ async fn verify_fresh(db: &mut PgConnection, auth: &Auth, hash: String) -> ApiRe
     Ok(())
 }
 
-async fn queue_photos(db: &mut PgConnection, auth: &Auth, entire_pair: bool) -> ApiResult<()> {
-    sqlx::query("INSERT INTO media_erasure (id) SELECT id FROM media WHERE couple_id=$1 AND ($2 OR owner_id=$3) ON CONFLICT DO NOTHING")
-        .bind(auth.couple_id).bind(entire_pair).bind(auth.user_id).execute(db).await?;
+async fn queue_media(db: &mut PgConnection, auth: &Auth, entire_pair: bool) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO media_erasure (id) SELECT id FROM media m WHERE m.couple_id=$1
+        AND ($2 OR m.owner_id=$3 OR EXISTS (SELECT 1 FROM chat_messages c WHERE c.media_id=m.id))
+        ON CONFLICT DO NOTHING",
+    )
+    .bind(auth.couple_id)
+    .bind(entire_pair)
+    .bind(auth.user_id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -167,7 +180,7 @@ async fn confirm_pair(
     .await?;
     let mut status = confirmations(&mut tx, &auth).await?;
     if status.mine && status.partner {
-        queue_photos(&mut tx, &auth, true).await?;
+        queue_media(&mut tx, &auth, true).await?;
         sqlx::query("DELETE FROM couples WHERE id=$1")
             .bind(auth.couple_id)
             .execute(&mut *tx)
@@ -222,7 +235,15 @@ async fn delete_account(
         .bind(auth.couple_id)
         .fetch_one(&mut *tx)
         .await?;
-    queue_photos(&mut tx, &auth, members == 1).await?;
+    queue_media(&mut tx, &auth, members == 1).await?;
+    sqlx::query(
+        "UPDATE media m SET purge_at=now() WHERE m.couple_id=$1 AND m.owner_id<>$2
+        AND EXISTS (SELECT 1 FROM chat_messages c WHERE c.media_id=m.id)",
+    )
+    .bind(auth.couple_id)
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE wishes SET completed_by=NULL,done_at=NULL,version=version+1 WHERE couple_id=$1 AND completed_by=$2 AND created_by<>$2")
         .bind(auth.couple_id).bind(auth.user_id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM users WHERE id=$1")

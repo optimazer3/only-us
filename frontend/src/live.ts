@@ -3,13 +3,14 @@ import { useQueryClient } from '@tanstack/react-query';
 
 const keys: Record<string, string[]> = {
   'profile.updated': ['me', 'couple'],
-  'couple.updated': ['me', 'couple', 'presence', 'deletion', 'home', 'meeting', 'events', 'wishes', 'memories', 'touch', 'letters', 'question', 'ritual', 'notifications'],
+  'couple.updated': ['me', 'couple', 'presence', 'deletion', 'home', 'meeting', 'events', 'wishes', 'memories', 'touch', 'letters', 'question', 'ritual', 'notifications', 'chat-messages'],
   'session.updated': ['me', 'sessions'],
   'meeting.updated': ['events', 'meeting'],
   'wish.updated': ['wishes'],
   'memory.updated': ['memories', 'memory-comments'],
   'memory.created': ['memories', 'notifications'],
   'memory.comment': ['memory-comments'],
+  'chat.updated': ['chat-messages'],
   'presence.changed': ['presence'],
   'signal.created': ['notifications', 'signal-cooldowns'],
   'touch.updated': ['touch', 'notifications'],

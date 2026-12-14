@@ -132,6 +132,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .merge(plans::routes())
         .merge(media::routes())
+        .merge(crate::chat::routes())
         .merge(notifications::routes())
         .merge(together::routes())
         .merge(realtime::routes())

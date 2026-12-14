@@ -26,9 +26,10 @@ const CARD_FILE: &str = "preview-card.jpg";
 
 #[derive(Clone)]
 pub struct MediaStore {
-    root: Arc<PathBuf>,
+    pub(crate) root: Arc<PathBuf>,
     decode_slots: Arc<Semaphore>,
     preview_slots: Arc<Semaphore>,
+    pub(crate) video_slots: Arc<Semaphore>,
 }
 
 impl MediaStore {
@@ -40,10 +41,11 @@ impl MediaStore {
             ),
             decode_slots: Arc::new(Semaphore::new(1)),
             preview_slots: Arc::new(Semaphore::new(1)),
+            video_slots: Arc::new(Semaphore::new(2)),
         }
     }
 
-    fn directory(&self, id: Uuid) -> PathBuf {
+    pub(crate) fn directory(&self, id: Uuid) -> PathBuf {
         self.root.join(id.to_string())
     }
 }
@@ -159,7 +161,7 @@ struct UploadOptions {
     full_size: bool,
 }
 
-fn storage_error(error: std::io::Error) -> ApiError {
+pub(crate) fn storage_error(error: std::io::Error) -> ApiError {
     if error.kind() == std::io::ErrorKind::StorageFull {
         ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -343,8 +345,9 @@ async fn old_square_thumbnail_retains_the_original_aspect() {
 
 async fn visible_media(state: &AppState, auth: &Auth, id: Uuid) -> ApiResult<(i32, i32)> {
     sqlx::query_as(
-        "SELECT width,height FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.purge_at IS NULL
+        "SELECT width,height FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.purge_at IS NULL AND m.kind='photo'
          AND (m.owner_id=$3 OR EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id)
+            OR EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id)
             OR EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.avatar_media_id=m.id))",
     )
     .bind(id)
@@ -447,7 +450,8 @@ async fn mark_unused(db: &mut PgConnection, auth: &Auth, id: Uuid) -> ApiResult<
     Ok(sqlx::query(
         "UPDATE media m SET purge_at=now() WHERE m.id=$1 AND m.couple_id=$2 AND m.owner_id=$3
          AND m.purge_at IS NULL AND NOT EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id)
-         AND NOT EXISTS(SELECT 1 FROM users u WHERE u.avatar_media_id=m.id)",
+         AND NOT EXISTS(SELECT 1 FROM users u WHERE u.avatar_media_id=m.id)
+         AND NOT EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id)",
     )
     .bind(id)
     .bind(auth.couple_id)
@@ -477,8 +481,15 @@ async fn avatar(
     if let Some(id) = input.media_id {
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM media m WHERE m.id=$1 AND m.couple_id=$2 AND m.owner_id=$3
-             AND m.purge_at IS NULL AND NOT EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id))"
-        ).bind(id).bind(auth.couple_id).bind(auth.user_id).fetch_one(&mut *tx).await?;
+             AND m.kind='photo' AND m.purge_at IS NULL
+             AND NOT EXISTS(SELECT 1 FROM memory_media mm WHERE mm.media_id=m.id)
+             AND NOT EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id))",
+        )
+        .bind(id)
+        .bind(auth.couple_id)
+        .bind(auth.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
         if !allowed {
             return Err(ApiError::not_found());
         }
@@ -664,7 +675,8 @@ async fn attach(db: &mut PgConnection, auth: &Auth, entry: Uuid, photos: &[Uuid]
         let attached = sqlx::query(
             "INSERT INTO memory_media (memory_id,media_id,couple_id,owner_id,sort_order)
              SELECT $1,id,couple_id,owner_id,$5 FROM media m WHERE id=$2 AND couple_id=$3 AND owner_id=$4
-             AND purge_at IS NULL AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id)
+             AND m.kind='photo' AND purge_at IS NULL AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id)
+             AND NOT EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id)
              ON CONFLICT (media_id) DO NOTHING"
         ).bind(entry).bind(id).bind(auth.couple_id).bind(auth.user_id).bind(order as i16)
           .execute(&mut *db).await?;
@@ -829,11 +841,12 @@ pub async fn erase_queued(db: &PgPool, store: &MediaStore) -> Result<(), sqlx::E
 }
 
 async fn cleanup(db: &PgPool, store: &MediaStore) -> Result<(), sqlx::Error> {
-    // Unused uploads can be reclaimed after a day, while attached photos and avatars remain live.
+    // Unused uploads can be reclaimed after a day.
     let candidates: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM media m WHERE (purge_at IS NOT NULL OR created_at < now() - interval '24 hours')
          AND NOT EXISTS(SELECT 1 FROM memory_media WHERE media_id=m.id)
-         AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id) LIMIT 100"
+         AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id)
+         AND NOT EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id) LIMIT 100"
     ).fetch_all(db).await?;
     for id in candidates {
         let mut tx = db.begin().await?;
@@ -852,7 +865,8 @@ async fn cleanup(db: &PgPool, store: &MediaStore) -> Result<(), sqlx::Error> {
             "UPDATE media m SET purge_at=coalesce(purge_at, now()) WHERE id=$1
              AND (purge_at IS NOT NULL OR created_at < now() - interval '24 hours')
              AND NOT EXISTS(SELECT 1 FROM memory_media WHERE media_id=m.id)
-             AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id)",
+             AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_media_id=m.id)
+             AND NOT EXISTS(SELECT 1 FROM chat_messages c WHERE c.media_id=m.id)",
         )
         .bind(id)
         .execute(&mut *tx)
